@@ -2,76 +2,64 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { ChatInterface } from './ChatInterface';
 
-// Hoist mock function
-const mocks = vi.hoisted(() => {
-    return {
-        chat: vi.fn(),
-    }
-});
-
+const mocks = vi.hoisted(() => ({ chat: vi.fn(), policyMutation: vi.fn() }));
 vi.mock('aws-amplify/data', () => ({
-    generateClient: () => ({
-        queries: {
-            chat: mocks.chat
-        }
-    })
+  generateClient: () => ({ queries: { chat: mocks.chat }, mutations: { policyMutation: mocks.policyMutation } }),
 }));
 
-// Mock scrollIntoView
 window.HTMLElement.prototype.scrollIntoView = vi.fn();
 
+const send = (text) => {
+  fireEvent.change(screen.getByPlaceholderText('Ask me anything...'), { target: { value: text } });
+  fireEvent.click(screen.getByTitle('Send message'));
+};
+
 describe('ChatInterface', () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
+  beforeEach(() => vi.clearAllMocks());
+
+  it('renders welcome message and h1', () => {
+    render(<ChatInterface />);
+    expect(screen.getByRole('heading', { level: 1, name: 'Ask PolicyPal' })).toBeInTheDocument();
+    expect(screen.getByText(/Ask me anything about your company policies/)).toBeInTheDocument();
+  });
+
+  it('sends message with asOf and renders response with citations', async () => {
+    mocks.chat.mockResolvedValue({
+      data: { answer: 'You get 20 days [1].', confidence: 0.82, citations: [{ docTitle: 'Leave Policy', num: '3.1', text: 'snippet' }] },
     });
+    render(<ChatInterface />);
+    fireEvent.change(screen.getByLabelText('As of'), { target: { value: '2025-06-01' } });
+    send('PTO?');
+    expect(screen.getByText('PTO?')).toBeInTheDocument();
+    expect(await screen.findByText('Leave Policy')).toBeInTheDocument();
+    expect(mocks.chat).toHaveBeenCalledWith({ message: 'PTO?', asOf: '2025-06-01' });
+    expect(screen.getByTestId('confidence')).toHaveTextContent('82%');
+  });
 
-    it('renders initial welcome message', () => {
-        render(<ChatInterface />);
-        expect(screen.getByText(/Hello! I'm PolicyPal/i)).toBeInTheDocument();
-    });
+  it('creates an HR escalation from Talk to HR', async () => {
+    mocks.chat.mockResolvedValue({ data: { answer: 'Maybe.', confidence: 0.65, citations: [], qaId: 'qa1' } });
+    mocks.policyMutation.mockResolvedValue({ data: JSON.stringify(JSON.stringify({ ok: true, data: { id: 'ticket-12345678' } })) });
+    render(<ChatInterface />);
+    send('Edge case?');
+    fireEvent.click(await screen.findByRole('button', { name: /Talk to HR/ }));
+    await waitFor(() => expect(screen.getByText(/HR ticket ticket-1 opened/)).toBeInTheDocument());
+    const arg = mocks.policyMutation.mock.calls[0][0];
+    expect(arg.action).toBe('escalations.create');
+    expect(JSON.parse(arg.payload)).toMatchObject({ question: 'Edge case?', qaId: 'qa1' });
+  });
 
-    it('sends message and displays response', async () => {
-        mocks.chat.mockResolvedValue({
-            data: {
-                answer: 'Here is the answer.',
-                citations: [{ text: 'Citation text', path: 'doc.pdf' }]
-            }
-        });
+  it('shows escalated banner', async () => {
+    mocks.chat.mockResolvedValue({ data: { answer: 'Unsure', confidence: 0.3, escalated: true, ticketId: 'tkt99999xyz', citations: [] } });
+    render(<ChatInterface />);
+    send('Hard question');
+    expect(await screen.findByRole('note')).toHaveTextContent('escalated to HR');
+  });
 
-        render(<ChatInterface />);
-
-        const input = screen.getByPlaceholderText(/Ask a question/i);
-        const button = screen.getByRole('button', { name: /Send/i });
-
-        fireEvent.change(input, { target: { value: 'How does PTO work?' } });
-        fireEvent.click(button);
-
-        // Check user message appeared
-        expect(screen.getByText('How does PTO work?')).toBeInTheDocument();
-
-        // Check loading state
-        expect(screen.getByText('Thinking...')).toBeInTheDocument();
-
-        // specific wait for response
-        await waitFor(() => {
-            expect(screen.getByText('Here is the answer.')).toBeInTheDocument();
-        });
-
-        // Check citations
-        expect(screen.getByText('Source 1')).toBeInTheDocument();
-    });
-
-    it('handles API errors', async () => {
-        mocks.chat.mockRejectedValue(new Error('Network error'));
-
-        render(<ChatInterface />);
-
-        const input = screen.getByPlaceholderText(/Ask a question/i);
-        fireEvent.change(input, { target: { value: 'Crash test' } });
-        fireEvent.click(screen.getByRole('button', { name: /Send/i }));
-
-        await waitFor(() => {
-            expect(screen.getByText(/something went wrong/i)).toBeInTheDocument();
-        });
-    });
+  it('handles errors gracefully', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.chat.mockRejectedValue(new Error('API Error'));
+    render(<ChatInterface />);
+    send('Fail');
+    expect(await screen.findByText(/encountered an error/)).toBeInTheDocument();
+  });
 });

@@ -85,7 +85,7 @@ export function UploadInterface() {
     return (
         <div className="manage-policies-screen">
             <header className="page-header">
-                <h1>Policy Management</h1>
+                <h2 className="page-title">Policy Management</h2>
                 <p className="section-help">Upload and manage your company policy documents.</p>
 
                 <div className="header-actions">

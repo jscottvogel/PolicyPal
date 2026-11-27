@@ -31,6 +31,8 @@ export function ChatInput({ onSend, disabled }) {
         <form className="chat-input-wrapper" onSubmit={handleSubmit}>
             <textarea
                 ref={textareaRef}
+                id="chat-input"
+                aria-label="Ask a policy question"
                 className="chat-input"
                 rows="1"
                 value={input}
@@ -41,6 +43,8 @@ export function ChatInput({ onSend, disabled }) {
             />
             <button
                 type="submit"
+                id="chat-send"
+                aria-label="Send message"
                 className="btn-icon"
                 disabled={disabled || !input.trim()}
                 title="Send message"

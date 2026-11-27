@@ -1,110 +1,80 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { UploadInterface } from './UploadInterface';
-import * as Storage from 'aws-amplify/storage';
 
-// Hoist storage mocks
-const storageMocks = vi.hoisted(() => ({
-    list: vi.fn(),
-    remove: vi.fn(),
-}));
+const storageMocks = vi.hoisted(() => ({ list: vi.fn(), remove: vi.fn() }));
+vi.mock('aws-amplify/storage', () => ({ list: storageMocks.list, remove: storageMocks.remove }));
 
-// Mock amplify storage module
-vi.mock('aws-amplify/storage', () => ({
-    list: storageMocks.list,
-    remove: storageMocks.remove,
-}));
-
-// Mock Amplify UI Component (StorageManager)
 vi.mock('@aws-amplify/ui-react-storage', () => ({
     StorageManager: ({ onUploadSuccess }) => (
         <div data-testid="storage-manager">
             <button onClick={() => onUploadSuccess({ key: 'new.pdf' })}>Simulate Upload</button>
         </div>
-    )
+    ),
 }));
+vi.mock('@aws-amplify/ui-react-storage/styles.css', () => ({}));
 
-// Mock window.confirm
 window.confirm = vi.fn(() => true);
 window.alert = vi.fn();
 
-// Mock Data Client (for Sync)
-const dataMocks = vi.hoisted(() => ({
-    sync: vi.fn(),
-}));
-
+const dataMocks = vi.hoisted(() => ({ sync: vi.fn(), getIndexedFiles: vi.fn(), chat: vi.fn() }));
 vi.mock('aws-amplify/data', () => ({
     generateClient: () => ({
-        mutations: {
-            sync: dataMocks.sync
-        }
-    })
+        mutations: { sync: dataMocks.sync },
+        queries: { getIndexedFiles: dataMocks.getIndexedFiles, chat: dataMocks.chat },
+    }),
 }));
 
 describe('UploadInterface', () => {
-
     beforeEach(() => {
         vi.clearAllMocks();
-        // Default list mock implementation for tests
         storageMocks.list.mockResolvedValue({
             items: [
                 { path: 'public/policy1.pdf', size: 1024, lastModified: new Date() },
-                { path: 'public/policy2.pdf', size: 2048, lastModified: new Date() }
-            ]
+                { path: 'public/policy2.pdf', size: 2048, lastModified: new Date() },
+            ],
         });
         storageMocks.remove.mockResolvedValue({});
-        dataMocks.sync.mockResolvedValue({ data: { message: 'Sync started' } });
+        dataMocks.getIndexedFiles.mockResolvedValue({ data: ['public/policy1.pdf'] });
+        dataMocks.sync.mockResolvedValue({ data: { success: true, message: 'Sync started' } });
     });
 
-    it('renders and lists files', async () => {
+    it('renders and lists files with index status', async () => {
         render(<UploadInterface />);
-
         expect(screen.getByText('Policy Management')).toBeInTheDocument();
         expect(await screen.findByText('policy1.pdf')).toBeInTheDocument();
         expect(screen.getByText('policy2.pdf')).toBeInTheDocument();
+        expect(screen.getByText('Indexed')).toBeInTheDocument();
+        expect(screen.getByText('Pending')).toBeInTheDocument();
     });
 
     it('refreshes list on upload success', async () => {
         render(<UploadInterface />);
-        await screen.findByText('policy1.pdf'); // Wait for initial load
-
-        // Trigger upload
+        await screen.findByText('policy1.pdf');
         fireEvent.click(screen.getByText('Simulate Upload'));
-
-        // Check if list was called again
-        await waitFor(() => {
-            expect(storageMocks.list).toHaveBeenCalledTimes(2);
-        });
+        await waitFor(() => expect(storageMocks.list).toHaveBeenCalledTimes(2));
     });
 
     it('deletes file when confirmed', async () => {
         render(<UploadInterface />);
         await screen.findByText('policy1.pdf');
-
-        // Click delete on first item
-        const deleteBtns = screen.getAllByText('Delete');
-        fireEvent.click(deleteBtns[0]);
-
+        fireEvent.click(screen.getAllByText('Delete')[0]);
         expect(window.confirm).toHaveBeenCalled();
         expect(storageMocks.remove).toHaveBeenCalledWith({ path: 'public/policy1.pdf' });
-
-        // Should refresh list after delete
-        await waitFor(() => {
-            expect(storageMocks.list).toHaveBeenCalledTimes(2);
-        });
+        await waitFor(() => expect(storageMocks.list).toHaveBeenCalledTimes(2));
     });
 
-    it('triggers sync job when button clicked', async () => {
+    it('triggers sync for all files', async () => {
         render(<UploadInterface />);
-        const syncBtn = screen.getByRole('button', { name: 'Sync' });
+        await screen.findByText('policy1.pdf');
+        fireEvent.click(screen.getByRole('button', { name: 'Sync All' }));
+        await waitFor(() => expect(dataMocks.sync).toHaveBeenCalledWith());
+    });
 
-        fireEvent.click(syncBtn);
-
-        expect(screen.getByText('Syncing...')).toBeInTheDocument();
-
-        await waitFor(() => {
-            expect(dataMocks.sync).toHaveBeenCalled();
-            expect(window.alert).toHaveBeenCalledWith(expect.stringContaining('Sync triggered'));
-        });
+    it('triggers sync for a single file', async () => {
+        render(<UploadInterface />);
+        await screen.findByText('policy1.pdf');
+        fireEvent.click(screen.getAllByRole('button', { name: 'Sync' })[0]);
+        await waitFor(() => expect(dataMocks.sync).toHaveBeenCalledWith({ filePath: 'public/policy1.pdf' }));
     });
 });

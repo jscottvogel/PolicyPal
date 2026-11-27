@@ -2,16 +2,33 @@ import { type ClientSchema, a, defineData } from '@aws-amplify/backend';
 import { chatFunction } from '../functions/chat/resource';
 import { syncFunction } from '../functions/sync/resource';
 import { checkIndexFunction } from '../functions/check-index/resource';
+import { apiFunction } from '../functions/api/resource';
 
 const schema = a.schema({
   Citation: a.customType({
     text: a.string(),
     path: a.string(),
+    clauseId: a.string(),
+    clauseVersionId: a.string(),
+    eid: a.string(),
+    num: a.string(),
+    heading: a.string(),
+    docTitle: a.string(),
+    versionLabel: a.string(),
+    effectiveFrom: a.string(),
+    score: a.float(),
+    viaEdge: a.string(),
   }),
 
   ChatResponse: a.customType({
     answer: a.string(),
     citations: a.ref('Citation').array(),
+    confidence: a.float(),
+    escalated: a.boolean(),
+    ticketId: a.string(),
+    qaId: a.string(),
+    asOf: a.string(),
+    verification: a.json(),
   }),
 
   SyncResponse: a.customType({
@@ -23,7 +40,8 @@ const schema = a.schema({
     .query()
     .arguments({
       message: a.string(),
-      forceRefresh: a.boolean()
+      forceRefresh: a.boolean(),
+      asOf: a.string(),
     })
     .returns(a.ref('ChatResponse'))
     .handler(a.handler.function(chatFunction))
@@ -43,6 +61,21 @@ const schema = a.schema({
     .query()
     .returns(a.string().array())
     .handler(a.handler.function(checkIndexFunction))
+    .authorization((allow) => [allow.authenticated()]),
+
+  // Platform API: { action: "<domain>.<verb>", payload } -> JSON string {ok, data|error}
+  policyQuery: a
+    .query()
+    .arguments({ action: a.string().required(), payload: a.json() })
+    .returns(a.json())
+    .handler(a.handler.function(apiFunction))
+    .authorization((allow) => [allow.authenticated()]),
+
+  policyMutation: a
+    .mutation()
+    .arguments({ action: a.string().required(), payload: a.json() })
+    .returns(a.json())
+    .handler(a.handler.function(apiFunction))
     .authorization((allow) => [allow.authenticated()]),
 });
 

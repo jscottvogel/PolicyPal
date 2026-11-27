@@ -1,219 +1,183 @@
 import type { Schema } from '../../data/resource';
-import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
-import { S3Client, GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
-import { generateEmbedding, cosineSimilarity, VectorDoc } from '../common/vector-utils';
+import { getSql } from '../common/db';
+import { complete, modelId } from '../common/llm';
+import { retrieve, today, type RetrievedClause } from '../common/retrieval';
+import { verifyAnswer, type Verification } from '../common/verifier';
+import { createTicket, ensureProfile, type EscalationReason } from '../common/escalation';
 
-const s3 = new S3Client({ region: process.env.AWS_REGION });
-const bedrock = new BedrockRuntimeClient({ region: process.env.AWS_REGION });
-const BUCKET_NAME = process.env.BUCKET_NAME;
+/**
+ * Chat pipeline (PLATFORM_CONTRACT §Chat):
+ * profile -> hybrid retrieval over clauses_as_of(asOf) with Cedar ABAC + 1-hop expansion
+ * -> Bedrock answer with [n] citations -> NLI verification -> escalation -> qa_audit_log.
+ * `forceRefresh` is accepted for backwards compatibility and ignored (no S3 index anymore).
+ */
 
-// In-memory cache
-let cachedIndex: VectorDoc[] | null = null;
-let indexLastModified: Date | undefined = undefined;
+export const CONFIDENCE_THRESHOLD = 0.6;
 
-// Helper to convert stream to string
-const streamToString = (stream: any): Promise<string> => {
-    return new Promise((resolve, reject) => {
-        const chunks: any[] = [];
-        stream.on('data', (chunk: any) => chunks.push(chunk));
-        stream.on('error', reject);
-        stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
-    });
-};
+const FALLBACK_NO_CONTEXT = "I couldn't find a policy clause that applies to your question. I've forwarded it to HR, who will follow up with you.";
+const FALLBACK_LOW_CONFIDENCE = "I'm not confident enough in the policy text to answer this reliably, so I've escalated your question to HR. They will follow up with you.";
 
-export const handler: Schema["chat"]["functionHandler"] = async (event) => {
-    const { message, forceRefresh } = event.arguments;
-    console.log("Receive Chat Request:", { message, forceRefresh });
-
-    if (!message && !forceRefresh) {
-        return { answer: "Please provide a message.", citations: [] };
-    }
-
-    if (!BUCKET_NAME) {
-        return { answer: "Configuration error: BUCKET_NAME missing.", citations: [] };
-    }
-    try {
-        // 1. Check if Index needs reloading
-        let shouldReload = !!forceRefresh;
-        let newLastModified: Date | undefined;
-
-        if (!shouldReload) {
-            try {
-                const headCmd = new HeadObjectCommand({
-                    Bucket: BUCKET_NAME,
-                    Key: 'vectors/index.json'
-                });
-                const headRes = await s3.send(headCmd);
-                newLastModified = headRes.LastModified;
-
-                const cachedTime = indexLastModified ? indexLastModified.getTime() : 0;
-                const s3Time = newLastModified ? newLastModified.getTime() : 0;
-
-                console.log(`Cache Status: cachedIndex=${!!cachedIndex}, cachedTime=${cachedTime}, s3Time=${s3Time}`);
-
-                if (!cachedIndex || s3Time > cachedTime) {
-                    console.log(`Index changed or missing. Reloading... (S3: ${s3Time} > Cache: ${cachedTime})`);
-                    shouldReload = true;
-                } else {
-                    console.log("Index unchanged. Using cache.");
-                }
-            } catch (e) {
-                console.log("Index not found on S3 or error checking metadata:", e);
-                shouldReload = !cachedIndex;
-            }
-        }
-
-        if (shouldReload) {
-            console.log("Loading vector index from S3...");
-            try {
-                const getCmd = new GetObjectCommand({
-                    Bucket: BUCKET_NAME,
-                    Key: 'vectors/index.json'
-                });
-                const res = await s3.send(getCmd);
-                const body = await streamToString(res.Body);
-                cachedIndex = JSON.parse(body);
-                indexLastModified = newLastModified || new Date();
-                console.log(`Index loaded. ${cachedIndex?.length} chunks. New LastModified: ${indexLastModified.getTime()}`);
-            } catch (err: any) {
-                console.warn("Failed to load index:", err.message);
-                indexLastModified = undefined;
-            }
-        }
-
-        // Handle refresh-only call
-        if (forceRefresh && !message) {
-            return { answer: "Cache has been refreshed.", citations: [] };
-        }
-
-        // ...
-
-        let context = "";
-        let citations: any[] = [];
-
-        // 2. Perform Retrieval if index exists
-        if (cachedIndex && cachedIndex.length > 0 && message) {
-            console.log("Generating embedding for query...");
-            const queryEmbedding = await generateEmbedding(message);
-
-            // Calculate similarity scores
-            const scoredDocs = cachedIndex.map(doc => ({
-                ...doc,
-                score: cosineSimilarity(queryEmbedding, doc.embedding)
-            }));
-
-            // Sort by score desc
-            scoredDocs.sort((a, b) => b.score - a.score);
-
-            // Take top 5
-            const topDocs = scoredDocs.slice(0, 5);
-            console.log("Top matches scores:", topDocs.map(d => d.score));
-
-            // Filter by threshold (lowered to ensure matches)
-            const qualifiedDocs = topDocs.filter(d => d.score > 0.15);
-
-            if (qualifiedDocs.length > 0) {
-                // Deduplicate citations by path and assign indices
-                const uniquePaths = Array.from(new Set(qualifiedDocs.map(d => d.path)));
-
-                citations = uniquePaths.map((path, idx) => {
-                    const firstMatch = qualifiedDocs.find(d => d.path === path);
-                    return {
-                        text: firstMatch?.text.substring(0, 150) + "...",
-                        path: path
-                    };
-                });
-
-                // Format context with source labels
-                context = qualifiedDocs.map(d => {
-                    const sourceIdx = uniquePaths.indexOf(d.path) + 1;
-                    return `[Source ${sourceIdx}] (${d.path.replace('public/', '')}):\n${d.text}`;
-                }).join("\n\n---\n\n");
-            }
-        } else {
-            console.log("No index available, proceeding without context.");
-            return {
-                answer: "The policy search index is empty. Please upload policies to the 'public/' S3 folder and run the 'Sync' command in the Admin dashboard to generate the index.",
-                citations: []
-            };
-        }
-
-        // 3. Call LLM
-        const modelId = process.env.MODEL_ID || 'anthropic.claude-3-haiku-20240307-v1:0';
-
-        const systemPrompt = `You are PolicyPal, a helpful assistant for company policies.
-Answer the user's question using ONLY the provided context.
+const SYSTEM_PROMPT = (context: string, asOf: string) => `You are PolicyPal, a helpful assistant for company policies.
+Answer the user's question using ONLY the provided policy clauses (in force on ${asOf}).
 
 CITATION RULES:
-- You MUST use square bracket citations like [1], [2] at the end of every sentence that uses information from a source.
+- You MUST use square bracket citations like [1], [2] at the end of every sentence that uses information from a clause.
 - Do NOT use source names like "According to the Vacation Policy" or "Source 1 says". Just state the fact and append the marker [1].
-- If the answer isn't in the context, say "I couldn't find that information in the policies" and suggest checking with HR.
-- If multiple sources support a point, use [1][2].
+- If the answer isn't in the clauses, say "I couldn't find that information in the policies" and suggest checking with HR.
+- If multiple clauses support a point, use [1][2].
+- Clauses marked "(related via ...)" are linked exceptions/references; mention them when they change the answer.
 
 Example Response:
 Employees are entitled to 20 days of PTO per year [1]. This must be requested 2 weeks in advance [2].
 
-Context:
+Clauses:
 ${context}
 `;
 
-        const bedrockBody = {
-            anthropic_version: "bedrock-2023-05-31",
-            max_tokens: 1000,
-            system: systemPrompt,
-            messages: [
-                { role: "user", content: message }
-            ]
+export function formatContext(clauses: RetrievedClause[]): string {
+    return clauses.map((c, i) => {
+        const label = [c.docTitle, c.versionLabel && `v${c.versionLabel}`, c.num, c.heading].filter(Boolean).join(' — ');
+        const via = c.viaEdge ? ` (related via ${c.viaEdge})` : '';
+        return `[${i + 1}] ${label}${via}:\n${c.text}`;
+    }).join('\n\n---\n\n');
+}
+
+export interface ChatCitation {
+    text: string; path: string; clauseId: string; clauseVersionId: string; eid: string; num: string | null;
+    heading: string | null; docTitle: string; versionLabel: string; effectiveFrom: string | null; score: number; viaEdge: string | null;
+}
+
+export const toCitation = (c: RetrievedClause): ChatCitation => ({
+    text: c.text.length > 300 ? `${c.text.slice(0, 300)}...` : c.text,
+    path: c.docTitle,
+    clauseId: c.clauseId,
+    clauseVersionId: c.clauseVersionId,
+    eid: c.eid,
+    num: c.num,
+    heading: c.heading,
+    docTitle: c.docTitle,
+    versionLabel: c.versionLabel,
+    effectiveFrom: c.effectiveFrom,
+    score: Math.round(c.score * 10000) / 10000,
+    viaEdge: c.viaEdge,
+});
+
+/** Keep only referenced citations and renumber markers 1..n in order of first index. */
+export function remapCitations<T>(answer: string, sources: T[]): { answer: string; citations: T[]; map: Record<number, number> } {
+    const markers = Array.from(answer.matchAll(/\[(\d+)\]/g)).map((m) => parseInt(m[1], 10));
+    const used = Array.from(new Set(markers)).filter((n) => sources[n - 1] !== undefined).sort((a, b) => a - b);
+    const map: Record<number, number> = {};
+    const citations: T[] = [];
+    used.forEach((oldIdx, i) => { map[oldIdx] = i + 1; citations.push(sources[oldIdx - 1]); });
+    const out = answer.replace(/\[(\d+)\]/g, (m, p1) => (map[+p1] ? `[${map[+p1]}]` : m));
+    return { answer: out, citations, map };
+}
+
+export function escalationReason(clauses: number, v: Verification | null): EscalationReason | null {
+    if (!clauses) return 'no_context';
+    if (!v) return 'low_confidence';
+    if (v.contradiction) return 'contradiction';
+    if (v.confidence < CONFIDENCE_THRESHOLD) return 'low_confidence';
+    return null;
+}
+
+async function writeAudit(e: {
+    question: string; answer: string; citations: unknown[]; userId: string | null; asOf: string;
+    clauseVersionIds: string[]; verification: unknown; confidence: number | null; escalated: boolean;
+}): Promise<string | null> {
+    try {
+        const rows = await getSql()`
+            INSERT INTO qa_audit_log (question, answer, citations, model_id, user_id, as_of,
+                                      clause_version_ids, verification, confidence, escalated)
+            VALUES (${e.question}, ${e.answer}, ${JSON.stringify(e.citations)}::jsonb, ${modelId()}, ${e.userId},
+                    ${e.asOf}::date, ${e.clauseVersionIds}::uuid[], ${JSON.stringify(e.verification ?? null)}::jsonb,
+                    ${e.confidence}, ${e.escalated})
+            RETURNING id`;
+        return rows[0].id as string;
+    } catch (err) {
+        console.error('Failed to write qa_audit_log:', err);
+        return null;
+    }
+}
+
+export const handler: Schema['chat']['functionHandler'] = async (event) => {
+    const { message, asOf: asOfArg } = event.arguments;
+    const asOf = asOfArg && /^\d{4}-\d{2}-\d{2}$/.test(asOfArg) ? asOfArg : today();
+    if (!message) {
+        return { answer: event.arguments.forceRefresh ? 'Nothing to refresh: policies are served live from the database.' : 'Please provide a message.', citations: [], asOf };
+    }
+
+    const identity: any = (event as any).identity ?? {};
+    const userId: string | null = identity.sub ?? identity.username ?? null;
+    const groups: string[] = identity.groups ?? identity.claims?.['cognito:groups'] ?? [];
+    const email: string | null = identity.claims?.email ?? null;
+
+    try {
+        // 1. Subject attributes for ABAC.
+        let profile: any = { userId: userId ?? 'anonymous', role: 'Employee' };
+        if (userId) {
+            try { profile = await ensureProfile({ userId, email, groups }); } catch (e) {
+                console.error('Profile load failed; using minimal profile', e);
+            }
+        }
+
+        // 2. Retrieval (Cedar-filtered, point-in-time).
+        const clauses = await retrieve({ query: message, asOf, profile });
+        console.log(`Retrieved ${clauses.length} clauses`, clauses.map((c) => `${c.docTitle}#${c.eid}:${c.score.toFixed(4)}${c.viaEdge ? `<${c.viaEdge}` : ''}`));
+
+        let draft = '';
+        let verification: Verification | null = null;
+        if (clauses.length) {
+            // 3. Generate with [n] citations.
+            draft = await complete(SYSTEM_PROMPT(formatContext(clauses), asOf), message, 1000, 0) || 'No response generated.';
+            // 4. Verify against the same numbered clauses (indices = context order).
+            verification = await verifyAnswer(draft, clauses);
+        }
+
+        // 5. Citation remapping on the verified (filtered) answer; remap claim clause indices too.
+        const sources = clauses.map(toCitation);
+        const base = verification?.answer ?? draft;
+        const { answer: remapped, citations, map } = remapCitations(base, sources);
+        const verificationOut = verification && {
+            ...verification,
+            answer: undefined,
+            claims: verification.claims.map((c) => ({ ...c, clauseIds: c.clauseIds.map((i) => map[i]).filter(Boolean) })),
         };
 
-        const command = new InvokeModelCommand({
-            modelId,
-            contentType: "application/json",
-            accept: "application/json",
-            body: JSON.stringify(bedrockBody)
+        const reason = escalationReason(clauses.length, verification);
+        const escalated = reason !== null;
+        const confidence = verification?.confidence ?? 0;
+        const answer = !escalated ? remapped
+            : reason === 'no_context' ? FALLBACK_NO_CONTEXT
+            : FALLBACK_LOW_CONFIDENCE;
+
+        // 6. Audit (stores the draft for escalated answers so HR sees what the model would have said).
+        const qaId = await writeAudit({
+            question: message, answer: escalated ? `${answer}\n\n[draft]\n${remapped}` : answer,
+            citations, userId, asOf, clauseVersionIds: clauses.map((c) => c.clauseVersionId),
+            verification: verificationOut, confidence, escalated,
         });
 
-        const response = await bedrock.send(command);
-        const responseBody = JSON.parse(new TextDecoder().decode(response.body));
-
-        // Claude 3 response structure
-        let answerText = responseBody.content?.[0]?.text || "No response generated.";
-
-        // 4. Refine citations: Only return those actually referenced in the answer
-        // and re-index them so the citations list matches the [1], [2] in the text.
-        const markers = Array.from(answerText.matchAll(/\[(\d+)\]/g)).map((m: any) => parseInt(m[1]));
-        const uniqueReferencedIndices = Array.from(new Set(markers)).sort((a, b) => a - b);
-
-        const oldToNewMap: Record<number, number> = {};
-        const filteredCitations: any[] = [];
-
-        uniqueReferencedIndices.forEach((oldIdx, i) => {
-            const newIdx = i + 1;
-            oldToNewMap[oldIdx] = newIdx;
-            // uniquePaths indices in 'context' were 1-based, so oldIdx-1 is the array index
-            if (citations[oldIdx - 1]) {
-                filteredCitations.push(citations[oldIdx - 1]);
-            }
-        });
-
-        // Replace markers in the text with new indices
-        if (filteredCitations.length > 0) {
-            answerText = answerText.replace(/\[(\d+)\]/g, (match: string, p1: string) => {
-                const oldIdx = parseInt(p1);
-                return oldToNewMap[oldIdx] ? `[${oldToNewMap[oldIdx]}]` : match;
-            });
+        // 7. Escalate.
+        let ticketId: string | null = null;
+        if (escalated) {
+            try {
+                ticketId = await createTicket({ question: message, reason: reason!, userId, qaId, draftAnswer: remapped || null, confidence });
+            } catch (e) { console.error('Failed to create escalation ticket', e); }
         }
 
         return {
-            answer: answerText,
-            citations: filteredCitations
+            answer,
+            citations: escalated && reason === 'no_context' ? [] : citations,
+            confidence,
+            escalated,
+            ticketId,
+            qaId,
+            asOf,
+            verification: JSON.stringify(verificationOut ?? null),
         };
-
     } catch (error) {
-        console.error("Error in Chat Function:", error);
-        return {
-            answer: "I encountered an error processing your request. Please try again later.",
-            citations: []
-        };
+        console.error('Error in Chat Function:', error);
+        return { answer: 'I encountered an error processing your request. Please try again later.', citations: [], asOf, escalated: false };
     }
 };

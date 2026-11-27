@@ -5,6 +5,7 @@ import { storage } from './storage/resource';
 import { chatFunction } from './functions/chat/resource';
 import { syncFunction } from './functions/sync/resource';
 import { checkIndexFunction } from './functions/check-index/resource';
+import { apiFunction } from './functions/api/resource';
 
 const backend = defineBackend({
   auth,
@@ -13,6 +14,7 @@ const backend = defineBackend({
   chatFunction,
   syncFunction,
   checkIndexFunction,
+  apiFunction,
 });
 
 import { PolicyStatement, Effect } from 'aws-cdk-lib/aws-iam';
@@ -56,3 +58,40 @@ chatLambda.addEnvironment('BUCKET_NAME', bucket.bucketName);
 // Grant read to Check Index
 bucket.grantRead(checkIndexLambda);
 checkIndexLambda.addEnvironment('BUCKET_NAME', bucket.bucketName);
+
+// Platform API (library, lifecycle, governance, escalations, rules)
+const apiLambda = backend.apiFunction.resources.lambda as LambdaFunction;
+apiLambda.addToRolePolicy(new PolicyStatement({
+  effect: Effect.ALLOW,
+  actions: ['bedrock:InvokeModel'],
+  resources: ['*'],
+}));
+bucket.grantReadWrite(apiLambda);
+apiLambda.addEnvironment('BUCKET_NAME', bucket.bucketName);
+
+// --- Cedar WASM layer for ABAC in chat (see common/authz/index.ts) ---
+// The nodejs build reads cedar_wasm_bg.wasm from its own dir, so it can't be
+// esbuild-bundled; ship the package verbatim at /opt/nodejs/node_modules.
+import { LayerVersion, Code, Runtime } from 'aws-cdk-lib/aws-lambda';
+import { cpSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const cedarPkgDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules', '@cedar-policy', 'cedar-wasm');
+const cedarLayer = new LayerVersion(chatLambda.stack, 'CedarWasmLayer', {
+  description: '@cedar-policy/cedar-wasm for PolicyPal ABAC',
+  compatibleRuntimes: [Runtime.NODEJS_20_X, Runtime.NODEJS_22_X],
+  code: Code.fromAsset(cedarPkgDir, {
+    bundling: {
+      image: Runtime.NODEJS_20_X.bundlingImage,
+      local: {
+        tryBundle(outputDir: string) {
+          cpSync(cedarPkgDir, join(outputDir, 'nodejs', 'node_modules', '@cedar-policy', 'cedar-wasm'), { recursive: true });
+          return true;
+        },
+      },
+    },
+  }),
+});
+chatLambda.addLayers(cedarLayer);
+chatLambda.addEnvironment('CEDAR_WASM_MODULE', '/opt/nodejs/node_modules/@cedar-policy/cedar-wasm/nodejs/cedar_wasm.js');

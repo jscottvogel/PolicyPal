@@ -1,73 +1,74 @@
-import { useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Authenticator } from '@aws-amplify/ui-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { Sidebar } from './components/Layout/Sidebar';
+import { Sidebar, NAV } from './components/Layout/Sidebar';
 import { ChatInterface } from './components/Chat/ChatInterface';
-import { UploadInterface } from './components/Upload/UploadInterface';
+import { Loading, Restricted } from './components/ui';
 import './App.css';
 
-function AppContent({ signOut }) {
-  const { isAdmin } = useAuth();
-  const [activeTab, setActiveTab] = useState('chat');
+const LibraryView = lazy(() => import('./components/Library/LibraryView'));
+const EditorView = lazy(() => import('./components/Editor/EditorView'));
+const ComplianceView = lazy(() => import('./components/Compliance/ComplianceView'));
+const ConflictsView = lazy(() => import('./components/Conflicts/ConflictsView'));
+const EscalationsView = lazy(() => import('./components/Escalations/EscalationsView'));
+const RulesView = lazy(() => import('./components/Rules/RulesView'));
+const ProfileView = lazy(() => import('./components/Profile/ProfileView'));
+
+const VIEWS = { library: LibraryView, editor: EditorView, compliance: ComplianceView, conflicts: ConflictsView, escalations: EscalationsView, rules: RulesView, profile: ProfileView };
+
+function useTheme() {
+  const [theme, setTheme] = useState(() => localStorage.getItem('pp-theme') || 'dark');
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('pp-theme', theme);
+  }, [theme]);
+  return [theme, () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))];
+}
+
+function AppContent({ signOut, theme, toggleTheme }) {
+  const { isAdmin, loading } = useAuth();
+  const [activeTab, setActiveTab] = useState(() => (location.hash.slice(1) in VIEWS || location.hash === '#chat' ? location.hash.slice(1) : 'chat'));
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  useEffect(() => { history.replaceState(null, '', `#${activeTab}`); }, [activeTab]);
+
+  const nav = NAV.find((n) => n.id === activeTab);
+  const restricted = nav?.admin && !isAdmin && !loading;
+  const View = VIEWS[activeTab];
 
   return (
     <div className="app-layout">
-      <div className="mobile-header">
-        <button className="mobile-menu-btn" onClick={() => setIsSidebarOpen(true)}>
-          ☰
-        </button>
-        <img src="/PolicyPal.png" alt="PolicyPal Logo" className="mobile-logo" />
-        <div style={{ width: '40px' }}></div> {/* Spacer for balance */}
+      <div className="bg-orbs" aria-hidden="true"><span /><span /><span /></div>
+      <div className="mobile-header glass">
+        <button type="button" id="mobile-menu" className="mobile-menu-btn" onClick={() => setIsSidebarOpen(true)} aria-label="Open menu">☰</button>
+        <span className="brand-name">Policy<span>Pal</span></span>
+        <span style={{ width: 40 }} />
       </div>
 
-      <Sidebar
-        onSignOut={signOut}
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        isOpen={isSidebarOpen}
-        onClose={() => setIsSidebarOpen(false)}
-      />
+      <Sidebar onSignOut={signOut} activeTab={activeTab} setActiveTab={setActiveTab} isOpen={isSidebarOpen} onClose={() => setIsSidebarOpen(false)} theme={theme} onToggleTheme={toggleTheme} />
+      {isSidebarOpen && <div className="sidebar-overlay" onClick={() => setIsSidebarOpen(false)} />}
 
-      {isSidebarOpen && (
-        <div className="sidebar-overlay" onClick={() => setIsSidebarOpen(false)} />
-      )}
-
-      <main className="main-content">
-        {activeTab === 'chat' && <ChatInterface />}
-        {activeTab === 'upload' && isAdmin && <UploadInterface />}
-        {activeTab === 'upload' && !isAdmin && (
-          <div style={{
-            height: '100%',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            background: 'var(--gray-50)'
-          }}>
-            <div style={{ fontSize: '4rem', marginBottom: '1.5rem' }}>🔐</div>
-            <h2 style={{ marginBottom: '0.5rem' }}>Access Restricted</h2>
-            <p style={{ color: 'var(--gray-500)', fontWeight: 500 }}>This portal is reserved for Enterprise Administrators.</p>
-            <button
-              className="btn btn-primary"
-              style={{ marginTop: '2rem' }}
-              onClick={() => setActiveTab('chat')}
-            >
-              Return to Intelligence Portal
-            </button>
-          </div>
-        )}
+      <main className={`main-content ${activeTab === 'chat' ? 'is-chat' : ''}`} key={activeTab}>
+        {restricted ? (
+          <Restricted />
+        ) : activeTab === 'chat' ? (
+          <ChatInterface />
+        ) : View ? (
+          <Suspense fallback={<Loading label="Loading view…" />}><View /></Suspense>
+        ) : null}
       </main>
     </div>
   );
 }
 
 function App() {
+  const [theme, toggleTheme] = useTheme();
   return (
-    <Authenticator>
+    <Authenticator
+      components={{ Header: () => <div className="auth-brand"><img src="/PolicyPal.png" alt="" /><span className="brand-name">Policy<span>Pal</span></span></div> }}
+    >
       {({ signOut }) => (
         <AuthProvider>
-          <AppContent signOut={signOut} />
+          <AppContent signOut={signOut} theme={theme} toggleTheme={toggleTheme} />
         </AuthProvider>
       )}
     </Authenticator>

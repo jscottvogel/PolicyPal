@@ -5,7 +5,7 @@ import { vi, describe, it, expect } from 'vitest';
 describe('ChatInput', () => {
     it('renders input and button', () => {
         render(<ChatInput onSend={() => { }} disabled={false} />);
-        expect(screen.getByPlaceholderText(/Ask a question/i)).toBeInTheDocument();
+        expect(screen.getByPlaceholderText(/Ask me anything/i)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /Send/i })).toBeInTheDocument();
     });
 
@@ -13,7 +13,7 @@ describe('ChatInput', () => {
         const handleSend = vi.fn();
         render(<ChatInput onSend={handleSend} disabled={false} />);
 
-        const input = screen.getByPlaceholderText(/Ask a question/i);
+        const input = screen.getByPlaceholderText(/Ask me anything/i);
         fireEvent.change(input, { target: { value: 'Hello' } });
         fireEvent.submit(screen.getByRole('button'));
 
@@ -30,7 +30,7 @@ describe('ChatInput', () => {
 
     it('is disabled when disabled prop is true', () => {
         render(<ChatInput onSend={() => { }} disabled={true} />);
-        expect(screen.getByPlaceholderText(/Ask a question/i)).toBeDisabled();
+        expect(screen.getByPlaceholderText(/Ask me anything/i)).toBeDisabled();
         expect(screen.getByRole('button')).toBeDisabled();
     });
 });
