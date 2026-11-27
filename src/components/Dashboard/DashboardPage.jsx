@@ -5,6 +5,31 @@ import { TierChip } from '../Reviews/ReviewParts';
 
 const ScorecardView = lazy(() => import('../Scorecard/ScorecardView'));
 
+function RecommendedTemplates() {
+  const rec = useApi('templates.recommend', { limit: 3 });
+  const list = rec.data?.templates || [];
+  if (rec.loading || rec.error || !list.length) return null;
+  const openTpl = (id) => { if (id) sessionStorage.setItem('pp.openTemplate', id); else sessionStorage.removeItem('pp.openTemplate'); go('policies'); };
+  return (
+    <div className="panel glass" id="dash-templates">
+      <h2 className="panel-title">Recommended templates</h2>
+      <p className="small muted">Open-source policies that would close the most open SCF control gaps.</p>
+      <ul className="plain">
+        {list.map((t) => (
+          <li key={t.id} className="tl-head">
+            <span><strong>{t.title}</strong> <span className="muted small">{t.category}</span></span>
+            <span className="tpl-actions">
+              <Chip tone="teal">closes {t.gapsClosed} gaps</Chip>
+              <button type="button" id={`dash-tpl-${t.id}`} className="btn btn-ghost btn-sm" onClick={() => openTpl(t.id)}>View</button>
+            </span>
+          </li>
+        ))}
+      </ul>
+      <button type="button" id="dash-all-templates" className="btn btn-ghost btn-sm" onClick={() => openTpl('all')}>Browse all templates →</button>
+    </div>
+  );
+}
+
 const go = (tab) => { location.hash = tab; };
 
 /** Admin landing page: pipeline tiles, my reviews, stuck reviews and the compliance scorecard. */
@@ -49,6 +74,8 @@ export default function DashboardPage() {
           <button type="button" id="dash-all-reviews" className="btn btn-ghost btn-sm" onClick={() => go('reviews')}>Open Reviews →</button>
         </div>
       )}
+
+      <RecommendedTemplates />
 
       <Suspense fallback={<Loading />}><ScorecardView /></Suspense>
     </section>

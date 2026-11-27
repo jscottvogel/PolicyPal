@@ -9,6 +9,7 @@ import { ChainEditor } from '../Settings/ChainEditor';
 import TonePanel, { ToneScore } from '../Authoring/TonePanel';
 
 const AiDraftModal = lazy(() => import('../Authoring/AiDraftModal'));
+const TemplateGallery = lazy(() => import('../Templates/TemplateGallery'));
 
 const ConflictsView = lazy(() => import('../Conflicts/ConflictsView'));
 const LibraryView = lazy(() => import('../Library/LibraryView'));
@@ -52,7 +53,7 @@ function PolicyReader() {
 
 /* ---------------------------------- Workspace (admin) ---------------------------------- */
 
-function NewPolicyModal({ open, onClose, onCreated }) {
+function NewPolicyModal({ open, onClose, onCreated, onTemplates }) {
   const [mode, setMode] = useState('author');
   const [f, setF] = useState({ title: '', department: '', ownerId: '', markdown: '' });
   const [err, setErr] = useState('');
@@ -70,8 +71,8 @@ function NewPolicyModal({ open, onClose, onCreated }) {
   return (
     <Modal open={open} onClose={onClose} title="New policy" id="new-policy-modal">
       <div className="segmented" role="tablist">
-        {[['author', '✎ Author'], ['upload', '⇪ Upload text / Markdown'], ['pdf', '📄 Ingest PDF']].map(([k, l]) => (
-          <button key={k} type="button" role="tab" id={`newpol-${k}`} aria-selected={mode === k} className={mode === k ? 'active' : ''} onClick={() => setMode(k)}>{l}</button>
+        {[['author', '✎ Author'], ['upload', '⇪ Upload text / Markdown'], ['pdf', '📄 Ingest PDF'], ['template', '📋 From template']].map(([k, l]) => (
+          <button key={k} type="button" role="tab" id={`newpol-${k}`} aria-selected={mode === k} className={mode === k ? 'active' : ''} onClick={() => (k === 'template' ? onTemplates() : setMode(k))}>{l}</button>
         ))}
       </div>
       {mode === 'pdf' ? (
@@ -271,14 +272,31 @@ function PolicyWorkspace() {
   const [open, setOpen] = useState(null);
   const [newOpen, setNewOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [gallery, setGallery] = useState(() => { const id = sessionStorage.getItem('pp.openTemplate'); sessionStorage.removeItem('pp.openTemplate'); return id ? { id: id === 'all' ? undefined : id } : null; });
   const counts = useMemo(() => (ws.data || []).reduce((m, r) => ({ ...m, [r.status]: (m[r.status] || 0) + 1 }), {}), [ws.data]);
+  const openCreated = async (r) => {
+    const rows = await callApi('reviews.workspace');
+    ws.reload();
+    const row = (rows || []).find((x) => x.versionId === r.versionId);
+    if (row) setOpen(row);
+  };
 
   if (open) return <VersionWorkspace row={open} onBack={() => { setOpen(null); ws.reload(); }} />;
+
+  if (gallery) return (
+    <section className="fade-in">
+      <PageHeader title="Policy templates" subtitle="Open-source policies mapped to your frameworks — start a draft in seconds">
+        <button type="button" id="tpl-back" className="btn btn-ghost" onClick={() => setGallery(null)}>← Back to policies</button>
+      </PageHeader>
+      <Suspense fallback={<Loading />}><TemplateGallery initialTemplateId={gallery.id} onCreated={(r) => { setGallery(null); openCreated(r); }} /></Suspense>
+    </section>
+  );
 
   return (
     <section className="fade-in">
       <PageHeader title="Policies" subtitle="Author, check, route for review and publish">
         <button type="button" id="ws-ai-draft" className="btn btn-secondary" onClick={() => setAiOpen(true)}>✨ Draft from controls</button>
+        <button type="button" id="ws-templates" className="btn btn-secondary" onClick={() => setGallery({})}>📋 From template</button>
         <button type="button" id="ws-new-policy" className="btn btn-primary" onClick={() => setNewOpen(true)}>＋ New policy</button>
       </PageHeader>
       <div className="toolbar wrap">
@@ -305,7 +323,7 @@ function PolicyWorkspace() {
                       <tbody>
                         {list.map((r) => (
                           <tr key={r.versionId} id={`ws-row-${r.versionId}`} tabIndex={0} onClick={() => setOpen(r)} onKeyDown={(e) => e.key === 'Enter' && setOpen(r)}>
-                            <td><strong>{r.title}</strong>{r.origin === 'ai' && <> <Chip tone="violet" title="AI-drafted">✨ AI</Chip></>}{r.requestKind === 'refresh' && <> <Chip tone="amber" title="Tone refresh review open">↻ refresh</Chip></>}<div className="small muted">{r.department || 'General'}</div></td>
+                            <td><strong>{r.title}</strong>{r.origin === 'ai' && <> <Chip tone="violet" title="AI-drafted">✨ AI</Chip></>}{r.origin === 'template' && <> <Chip tone="teal" title="Created from an open-source template">📋 Template</Chip></>}{r.requestKind === 'refresh' && <> <Chip tone="amber" title="Tone refresh review open">↻ refresh</Chip></>}<div className="small muted">{r.department || 'General'}</div></td>
                             <td className="mono">v{r.versionLabel}</td>
                             <td><TierChip tier={r.tier} overridden={r.tierOverridden} /></td>
                             <td><div className="tag-row" style={{ margin: 0 }}>{(r.areas || []).slice(0, 4).map((a) => <Chip key={a} tone="violet">{a}</Chip>)}</div></td>
@@ -320,7 +338,7 @@ function PolicyWorkspace() {
               }}
             </AsyncView>
           )}
-      <NewPolicyModal open={newOpen} onClose={() => setNewOpen(false)} onCreated={async (r) => {
+      <NewPolicyModal open={newOpen} onClose={() => setNewOpen(false)} onTemplates={() => { setNewOpen(false); setGallery({}); }} onCreated={async (r) => {
         setNewOpen(false);
         const rows = await callApi('reviews.workspace');
         ws.reload();

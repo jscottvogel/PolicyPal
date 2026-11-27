@@ -434,3 +434,21 @@ ins { color: var(--green); background: hsl(152 62% 48% / 0.1); text-decoration: 
 .tone-profiles > li { padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid transparent; transition: border-color 0.2s ease; }
 .tone-profiles > li.active { border-color: hsl(152 62% 48% / 0.45); box-shadow: 0 0 0 3px hsl(152 62% 48% / 0.08); }
 .tone-sample { margin: 8px 0; padding: 8px 12px; border-left: 3px solid var(--violet); background: var(--surface-3); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; font-size: 0.85rem; }
+
+/* ---------- Policy template gallery ---------- */
+.tpl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+.tpl-card { display: flex; flex-direction: column; gap: 10px; padding: 18px; border-radius: var(--radius, 14px); transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease; }
+.tpl-card:hover { transform: translateY(-2px); box-shadow: 0 10px 30px hsl(232 40% 4% / 0.35); border-color: var(--accent, hsl(250 80% 66%)); }
+.tpl-card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; text-transform: uppercase; letter-spacing: 0.04em; }
+.tpl-title { font-size: 1.02rem; margin: 0; }
+.tpl-summary { margin: 0; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.tpl-foot { margin-top: auto; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.tpl-gaps { font-size: 0.86rem; color: hsl(168 60% 58%); }
+.tpl-gaps strong { font-size: 1.05rem; }
+.tpl-actions { display: inline-flex; gap: 6px; align-items: center; }
+.tpl-md { margin-top: 14px; font-size: 0.9rem; line-height: 1.55; }
+.tpl-md h2 { font-size: 1.05rem; margin: 18px 0 8px; }
+.tpl-md h3 { font-size: 0.95rem; margin: 14px 0 6px; }
+.tpl-md h4 { font-size: 0.88rem; margin: 12px 0 6px; }
+.tpl-md blockquote { margin: 8px 0; padding: 6px 12px; border-left: 3px solid var(--border); color: var(--text-2); }
+.tpl-md ul, .tpl-md ol { padding-left: 20px; margin: 0 0 8px; }
