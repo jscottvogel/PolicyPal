@@ -313,6 +313,12 @@ ins { color: var(--green); background: hsl(152 62% 48% / 0.1); text-decoration: 
 /* ===== Amplify Authenticator theming ===== */
 [data-amplify-authenticator] { --amplify-colors-background-primary: var(--bg-2); --amplify-colors-font-primary: var(--text); --amplify-colors-font-secondary: var(--text-2); --amplify-colors-border-primary: var(--border-strong); --amplify-components-button-primary-background-color: var(--indigo); --amplify-components-tabs-item-active-color: var(--teal); --amplify-components-tabs-item-active-border-color: var(--teal); --amplify-components-fieldcontrol-color: var(--text); min-height: 100vh; background: radial-gradient(circle at 20% 10%, hsl(244 76% 40% / 0.35), transparent 45%), radial-gradient(circle at 80% 90%, hsl(172 72% 35% / 0.3), transparent 45%), var(--bg); }
 [data-amplify-authenticator] [data-amplify-router] { border-radius: var(--radius); overflow: hidden; border: 1px solid var(--border-strong); box-shadow: var(--shadow); }
+[data-amplify-authenticator] input.amplify-input,
+[data-amplify-authenticator] .amplify-field-group__control,
+[data-amplify-authenticator] select.amplify-select { background: var(--bg) !important; color: var(--text) !important; -webkit-text-fill-color: var(--text); caret-color: var(--text); border-color: var(--border-strong); }
+[data-amplify-authenticator] input.amplify-input::placeholder { color: var(--text-2); -webkit-text-fill-color: var(--text-2); opacity: 0.8; }
+[data-amplify-authenticator] input:-webkit-autofill { -webkit-box-shadow: 0 0 0 1000px var(--bg) inset !important; -webkit-text-fill-color: var(--text) !important; }
+[data-amplify-authenticator] .amplify-field__show-password { background: var(--bg); color: var(--text); border-color: var(--border-strong); }
 .auth-brand { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 24px 0; }
 .auth-brand img { width: 40px; height: 40px; }
 .auth-brand .brand-name { font-size: 1.7rem; color: var(--text); }
