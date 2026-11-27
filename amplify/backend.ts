@@ -6,6 +6,7 @@ import { chatFunction } from './functions/chat/resource';
 import { syncFunction } from './functions/sync/resource';
 import { checkIndexFunction } from './functions/check-index/resource';
 import { apiFunction } from './functions/api/resource';
+import { scorecardSnapshotFunction } from './functions/scorecard-snapshot/resource';
 
 const backend = defineBackend({
   auth,
@@ -15,6 +16,7 @@ const backend = defineBackend({
   syncFunction,
   checkIndexFunction,
   apiFunction,
+  scorecardSnapshotFunction,
 });
 
 import { PolicyStatement, Effect } from 'aws-cdk-lib/aws-iam';

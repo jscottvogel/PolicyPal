@@ -11,9 +11,11 @@ import { actions as governance } from './actions/governance';
 import { actions as escalations } from './actions/escalations';
 import { actions as rules } from './actions/rules';
 import { actions as profile } from './actions/profile';
+import { actions as controls } from './actions/controls';
+import { actions as scorecard } from './actions/scorecard';
 
 const registry: Record<string, ActionHandler> = {
-    ...library, ...lifecycle, ...governance, ...escalations, ...rules, ...profile,
+    ...library, ...lifecycle, ...governance, ...escalations, ...rules, ...profile, ...controls, ...scorecard,
 };
 
 const parse = (p: unknown): any => {

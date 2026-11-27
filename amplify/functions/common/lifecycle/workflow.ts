@@ -6,6 +6,7 @@ import { createHash } from 'crypto';
 import { parseMarkdownToClauses, parseMarkdown } from '../clause-parser';
 import { persistVersionClauses, linkSupersedes } from '../clause-store';
 import { generateEmbedding } from '../vector-utils';
+import { takeSnapshot } from '../governance/scorecard';
 import {
     extractClauseMarkers, formatMarker, markdownToProsemirror, prosemirrorToMarkdown, stripClauseMarkers, type PMNode,
 } from './prosemirror';
@@ -246,6 +247,7 @@ export async function transition(
         await sql`UPDATE policy_version SET status = 'draft', approved_by = NULL, approved_at = NULL, approval_hash = NULL WHERE id = ${v.id}`;
     } else if (action === 'publish') {
         await publish(sql, v, p.effectiveFrom ?? todayISO(), opts.embed);
+        await takeSnapshot(sql as any, 'publish').catch((e) => console.error('scorecard snapshot failed', e));
     } else if (action === 'retire') {
         const end = p.effectiveFrom ?? todayISO();
         await sql`UPDATE policy_version SET status = 'retired', effective_to = coalesce(effective_to, ${end}::date) WHERE id = ${v.id}`;

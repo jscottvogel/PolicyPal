@@ -13,8 +13,9 @@ const ConflictsView = lazy(() => import('./components/Conflicts/ConflictsView'))
 const EscalationsView = lazy(() => import('./components/Escalations/EscalationsView'));
 const RulesView = lazy(() => import('./components/Rules/RulesView'));
 const ProfileView = lazy(() => import('./components/Profile/ProfileView'));
+const ScorecardView = lazy(() => import('./components/Scorecard/ScorecardView'));
 
-const VIEWS = { library: LibraryView, editor: EditorView, compliance: ComplianceView, conflicts: ConflictsView, escalations: EscalationsView, rules: RulesView, profile: ProfileView };
+const VIEWS = { library: LibraryView, editor: EditorView, compliance: ComplianceView, conflicts: ConflictsView, escalations: EscalationsView, rules: RulesView, profile: ProfileView, scorecard: ScorecardView };
 
 function useTheme() {
   const [theme, setTheme] = useState(() => localStorage.getItem('pp-theme') || 'dark');
@@ -30,6 +31,11 @@ function AppContent({ signOut, theme, toggleTheme }) {
   const [activeTab, setActiveTab] = useState(() => (location.hash.slice(1) in VIEWS || location.hash === '#chat' ? location.hash.slice(1) : 'chat'));
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   useEffect(() => { history.replaceState(null, '', `#${activeTab}`); }, [activeTab]);
+  useEffect(() => {
+    const onHash = () => { const h = location.hash.slice(1); if (h in VIEWS || h === 'chat') setActiveTab(h); };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
 
   const nav = NAV.find((n) => n.id === activeTab);
   const restricted = nav?.admin && !isAdmin && !loading;

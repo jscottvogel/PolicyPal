@@ -3,6 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 export const NAV = [
   { id: 'chat', label: 'Ask', icon: '💬' },
   { id: 'library', label: 'Library', icon: '📚' },
+  { id: 'scorecard', label: 'Scorecard', icon: '📊' },
   { id: 'editor', label: 'Editor', icon: '✎', admin: true },
   { id: 'compliance', label: 'Compliance', icon: '🛡', admin: true },
   { id: 'conflicts', label: 'Conflicts', icon: '⚡', admin: true },
