@@ -3,7 +3,7 @@
 set -uo pipefail
 export AWS_PROFILE=${AWS_PROFILE:-AdministratorAccess-520477993393} AWS_REGION=us-east-1
 cd "$(dirname "$0")/.."
-fn() { aws lambda list-functions --query "Functions[].FunctionName" --output text | tr '\t' '\n' | grep -i policypal | grep -i "$1" | head -1; }
+fn() { aws lambda list-functions --query "Functions[].FunctionName" --output text | tr '\t' '\n' | grep -i -- "${FN_FILTER:-policypal-fred-san}" | grep -i "$1" | head -1; }
 CHAT=$(fn chatlambda); API=$(fn policyapilambda)
 echo "chat=$CHAT api=$API"
 pass=0; fail=0
