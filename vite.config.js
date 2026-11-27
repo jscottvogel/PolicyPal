@@ -5,18 +5,9 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   plugins: [react()],
   build: {
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (!id.includes('node_modules')) return undefined;
-          if (id.includes('@aws-amplify/ui') || id.includes('@aws-amplify/ui-react')) return 'amplify-ui';
-          if (id.includes('aws-amplify') || id.includes('@aws-amplify') || id.includes('@aws-sdk') || id.includes('@smithy') || id.includes('@aws-crypto')) return 'amplify';
-          if (id.includes('@tiptap') || id.includes('prosemirror')) return 'tiptap';
-          if (/react-markdown|remark|micromark|mdast|unified|hast|unist|vfile|property-information/.test(id)) return 'markdown';
-          if (/[\\/]react(-dom)?[\\/]|scheduler/.test(id)) return 'react';
-          return undefined;
-        },
-      },
-    },
+    // No manualChunks: hand-splitting React/vendor code produced a circular chunk
+    // init order in production ("Cannot set properties of undefined (setting 'Activity')").
+    // Screens are already code-split with React.lazy, so heavy deps (TipTap etc.) load on demand.
+    chunkSizeWarningLimit: 1200,
   },
 })
