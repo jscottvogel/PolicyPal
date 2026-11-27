@@ -1,6 +1,6 @@
 import { defineFunction, secret } from '@aws-amplify/backend';
 
-/** Nightly compliance scorecard snapshot (feeds the trend chart). */
+/** Nightly compliance scorecard snapshot (feeds the trend chart) + tone re-evaluation sweep. */
 export const scorecardSnapshotFunction = defineFunction({
     name: 'scorecard-snapshot',
     entry: './handler.ts',
@@ -8,5 +8,6 @@ export const scorecardSnapshotFunction = defineFunction({
     environment: {
         DATABASE_URL: secret('DATABASE_URL'),
     },
-    timeoutSeconds: 120,
+    timeoutSeconds: 900,
+    memoryMB: 512,
 });

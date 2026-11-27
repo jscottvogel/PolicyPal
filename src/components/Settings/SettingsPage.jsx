@@ -6,8 +6,9 @@ import { TIER_TONE } from '../Reviews/ReviewParts';
 
 const RulesView = lazy(() => import('../Rules/RulesView'));
 const EscalationsView = lazy(() => import('../Escalations/EscalationsView'));
+const ToneTab = lazy(() => import('./ToneTab'));
 
-const TABS = [['areas', 'Compliance areas'], ['reviewers', 'Reviewers'], ['chains', 'Approval chains'], ['routing', 'Routing'], ['rules', 'Decision rules'], ['escalations', 'Escalations']];
+const TABS = [['areas', 'Compliance areas'], ['reviewers', 'Reviewers'], ['chains', 'Approval chains'], ['routing', 'Routing'], ['tone', 'Tone & drafting'], ['rules', 'Decision rules'], ['escalations', 'Escalations']];
 const TIER_HELP = { low: 'No compliance areas touched', standard: 'One or more areas', high: 'Any high-risk area (e.g. Privacy, PCI, HIPAA)', critical: 'Many areas at once (see threshold)' };
 
 function useAction() {
@@ -172,6 +173,7 @@ export default function SettingsPage() {
               {(data) => (tab === 'areas' ? <AreasTab data={data} reload={s.reload} />
                 : tab === 'reviewers' ? <ReviewersTab data={data} reload={s.reload} />
                   : tab === 'chains' ? <ChainsTab data={data} reload={s.reload} />
+                    : tab === 'tone' ? <Suspense fallback={<Loading />}><ToneTab data={data} reload={s.reload} /></Suspense>
                     : <RoutingTab data={data} reload={s.reload} />)}
             </AsyncView>
           )}

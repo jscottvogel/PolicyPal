@@ -6,6 +6,9 @@ import { DocumentView } from '../Library/LibraryView';
 import { VersionEditor } from '../Editor/EditorView';
 import { ChainProgress, TierChip, TIER_TONE } from '../Reviews/ReviewParts';
 import { ChainEditor } from '../Settings/ChainEditor';
+import TonePanel, { ToneScore } from '../Authoring/TonePanel';
+
+const AiDraftModal = lazy(() => import('../Authoring/AiDraftModal'));
 
 const ConflictsView = lazy(() => import('../Conflicts/ConflictsView'));
 const LibraryView = lazy(() => import('../Library/LibraryView'));
@@ -102,13 +105,22 @@ function SubmitModal({ open, version, onClose, onSubmitted }) {
   const [reason, setReason] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const [waive, setWaive] = useState(false);
+  const [waiveReason, setWaiveReason] = useState('');
+  const [toneBusy, setToneBusy] = useState(false);
   const p = pre.data;
-  const template = settings.data?.chains?.find((c) => c.tier === p?.tier)?.stages;
+  const template = p?.template || settings.data?.chains?.find((c) => c.tier === p?.tier)?.stages;
+  const shownTemplate = template && waive ? template.filter((s) => !(s.kind === 'areas' && (s.areas || []).includes('tone')) && !(s.kind === 'roles' && (s.roles || []).includes('legal') && !(settings.data?.chains?.find((c) => c.tier === p?.tier)?.stages || []).some((x) => x.kind === 'roles' && (x.roles || []).includes('legal')))) : template;
+  const runTone = async () => { setToneBusy(true); try { await mutate('authoring.toneCheck', { versionId: version.id, trigger: 'precheck' }); await pre.reload(); } catch (e) { setErr(e.message); } finally { setToneBusy(false); } };
 
   const submit = async () => {
     setBusy(true); setErr('');
     try {
-      const r = await mutate('lifecycle.submit', { versionId: version.id, comment: comment || undefined, effectiveFrom, ...(override ? { chainOverride: stages, overrideReason: reason } : {}) });
+      const r = await mutate('lifecycle.submit', {
+        versionId: version.id, comment: comment || undefined, effectiveFrom,
+        ...(override ? { chainOverride: stages, overrideReason: reason } : {}),
+        ...(waive ? { waiveAiStages: true, overrideReason: override ? `${reason} | AI stages waived: ${waiveReason}` : waiveReason } : {}),
+      });
       onSubmitted(r);
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
@@ -122,6 +134,13 @@ function SubmitModal({ open, version, onClose, onSubmitted }) {
             <li className={p.mapping.unmapped.length ? 'warn' : 'ok'}><strong>Control mapping</strong> {p.mapping.mapped}/{p.mapping.total} clauses mapped{p.mapping.unmapped.length ? ` · ${p.mapping.unmapped.length} obligation(s) unmapped` : ''}</li>
             <li className="ok"><strong>Areas</strong> {p.areas.length ? p.areas.map((a) => <Chip key={a} tone="violet">{a}</Chip>) : <span className="muted">none detected (from {p.mappedControls} mapped controls)</span>}</li>
             <li className="ok"><strong>Sensitivity</strong> <TierChip tier={p.tier} overridden={!!p.sensitivityOverride} /> {p.sensitivityOverride ? <span className="small muted">override of {p.derivedSensitivity}: {p.sensitivityReason}</span> : <span className="small muted">system-derived</span>}</li>
+            <li className={!p.tone || p.tone.stale || p.tone.score < p.toneThreshold ? 'warn' : 'ok'}><strong>Tone &amp; style</strong>
+              {p.tone ? <><ToneScore score={p.tone.score} threshold={p.toneThreshold} />{p.tone.stale && <Chip tone="amber">stale</Chip>}</> : <span className="small muted">not checked</span>}
+              <button type="button" id="submit-tone-run" className="btn btn-ghost btn-sm" disabled={toneBusy} onClick={runTone}>{toneBusy ? 'Checking…' : p.tone ? 'Re-check' : 'Check now'}</button>
+            </li>
+            {p.origin === 'ai' && (
+              <li className="warn"><strong>✨ AI draft</strong> <span className="small">{p.aiStagesRequired ? 'Tone & Style and Legal review stages are added to the chain.' : 'Extra AI-draft stages are disabled in Settings.'}</span></li>
+            )}
           </ul>
           {p.mapping.unmapped.length > 0 && (
             <details className="small"><summary>Unmapped obligations</summary>
@@ -129,10 +148,16 @@ function SubmitModal({ open, version, onClose, onSubmitted }) {
               <p className="muted">Map them from Compliance → Controls (use “Suggest mappings”) to route to the right reviewers.</p>
             </details>
           )}
-          {template && !override && (
+          {shownTemplate && !override && (
             <div className="panel inset"><h3 className="small muted">Approval chain ({p.tier})</h3>
-              <ChainProgress chain={template.map((s) => ({ ...s, slots: s.kind === 'areas' ? p.areas.map((a) => ({ slot: `area:${a}`, label: a })) : s.kind === 'roles' ? (s.roles || []).map((r) => ({ slot: `role:${r}`, label: r })) : [{ slot: 'owner', label: 'Owner' }] })).filter((s) => s.slots.length)} currentStage={-1} />
+              <ChainProgress chain={shownTemplate.map((s) => ({ ...s, slots: s.kind === 'areas' ? (s.areas || p.areas).map((a) => ({ slot: `area:${a}`, label: a === 'tone' ? 'Tone & Style' : a })) : s.kind === 'roles' ? (s.roles || []).map((r) => ({ slot: `role:${r}`, label: r })) : [{ slot: 'owner', label: 'Owner' }] })).filter((s) => s.slots.length)} currentStage={-1} />
             </div>
+          )}
+          {p.aiStagesRequired && (
+            <>
+              <label className="check"><input type="checkbox" id="submit-waive-ai" checked={waive} onChange={(e) => setWaive(e.target.checked)} /> Waive the AI-draft Tone &amp; Style / Legal stages (admin, logged)</label>
+              {waive && <label className="field"><span>Waiver reason (required, recorded in the audit trail)</span><input id="submit-waive-reason" value={waiveReason} onChange={(e) => setWaiveReason(e.target.value)} /></label>}
+            </>
           )}
           <label className="check"><input type="checkbox" id="submit-override" checked={override} onChange={(e) => { setOverride(e.target.checked); if (e.target.checked && template) setStages(template); }} /> Override approval chain for this submission</label>
           {override && (
@@ -148,7 +173,7 @@ function SubmitModal({ open, version, onClose, onSubmitted }) {
           {err && <div className="banner banner-red">{err}</div>}
           <div className="row-end">
             <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
-            <button type="button" id="submit-confirm" className="btn btn-primary" disabled={busy || (override && (!reason.trim() || !stages.length))} onClick={submit}>{busy ? 'Submitting…' : p.ok ? '🚀 Submit for review' : 'Submit anyway'}</button>
+            <button type="button" id="submit-confirm" className="btn btn-primary" disabled={busy || (override && (!reason.trim() || !stages.length)) || (waive && !waiveReason.trim())} onClick={submit}>{busy ? 'Submitting…' : p.ok ? '🚀 Submit for review' : 'Submit anyway'}</button>
           </div>
         </>
       )}
@@ -230,7 +255,7 @@ function VersionWorkspace({ row, onBack }) {
         <VersionEditor key={version.id + nonce} doc={doc} version={version} versions={versions}
           onChanged={detail.reload}
           onRequestSubmit={() => setSubmitOpen(true)}
-          extraSide={<RoutingPanel key={version.id + nonce} doc={doc} version={version} onChanged={detail.reload} />} />
+          extraSide={<><RoutingPanel key={version.id + nonce} doc={doc} version={version} onChanged={detail.reload} /><TonePanel key={`tone-${version.id}-${nonce}`} version={version} /></>} />
       )}
       {version && <SubmitModal open={submitOpen} version={version} onClose={() => setSubmitOpen(false)} onSubmitted={async () => { setSubmitOpen(false); await detail.reload(); setNonce((n) => n + 1); }} />}
     </section>
@@ -245,6 +270,7 @@ function PolicyWorkspace() {
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(null);
   const [newOpen, setNewOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const counts = useMemo(() => (ws.data || []).reduce((m, r) => ({ ...m, [r.status]: (m[r.status] || 0) + 1 }), {}), [ws.data]);
 
   if (open) return <VersionWorkspace row={open} onBack={() => { setOpen(null); ws.reload(); }} />;
@@ -252,6 +278,7 @@ function PolicyWorkspace() {
   return (
     <section className="fade-in">
       <PageHeader title="Policies" subtitle="Author, check, route for review and publish">
+        <button type="button" id="ws-ai-draft" className="btn btn-secondary" onClick={() => setAiOpen(true)}>✨ Draft from controls</button>
         <button type="button" id="ws-new-policy" className="btn btn-primary" onClick={() => setNewOpen(true)}>＋ New policy</button>
       </PageHeader>
       <div className="toolbar wrap">
@@ -278,7 +305,7 @@ function PolicyWorkspace() {
                       <tbody>
                         {list.map((r) => (
                           <tr key={r.versionId} id={`ws-row-${r.versionId}`} tabIndex={0} onClick={() => setOpen(r)} onKeyDown={(e) => e.key === 'Enter' && setOpen(r)}>
-                            <td><strong>{r.title}</strong><div className="small muted">{r.department || 'General'}</div></td>
+                            <td><strong>{r.title}</strong>{r.origin === 'ai' && <> <Chip tone="violet" title="AI-drafted">✨ AI</Chip></>}{r.requestKind === 'refresh' && <> <Chip tone="amber" title="Tone refresh review open">↻ refresh</Chip></>}<div className="small muted">{r.department || 'General'}</div></td>
                             <td className="mono">v{r.versionLabel}</td>
                             <td><TierChip tier={r.tier} overridden={r.tierOverridden} /></td>
                             <td><div className="tag-row" style={{ margin: 0 }}>{(r.areas || []).slice(0, 4).map((a) => <Chip key={a} tone="violet">{a}</Chip>)}</div></td>
@@ -300,6 +327,17 @@ function PolicyWorkspace() {
         const row = (rows || []).find((x) => x.versionId === r.versionId);
         if (row) setOpen(row);
       }} />
+      {aiOpen && (
+        <Suspense fallback={null}>
+          <AiDraftModal open={aiOpen} onClose={() => setAiOpen(false)} onCreated={async (r) => {
+            setAiOpen(false);
+            const rows = await callApi('reviews.workspace');
+            ws.reload();
+            const row = (rows || []).find((x) => x.versionId === r.versionId);
+            if (row) setOpen(row);
+          }} />
+        </Suspense>
+      )}
     </section>
   );
 }

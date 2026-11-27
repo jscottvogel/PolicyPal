@@ -1,8 +1,17 @@
 import { getSql } from '../common/db';
 import { takeSnapshot } from '../common/governance/scorecard';
+import { toneSweep } from '../common/authoring/tone-store';
 
 export const handler = async () => {
-    const snap = await takeSnapshot(getSql() as any, 'nightly');
+    const sql = getSql() as any;
+    const snap = await takeSnapshot(sql, 'nightly');
     console.log('nightly scorecard snapshot', JSON.stringify(snap).slice(0, 500));
+    // Tone re-evaluation of overdue / profile-changed published policies (capped by tone_sweep_cap).
+    try {
+        const sweep = await toneSweep(sql);
+        console.log('nightly tone sweep', JSON.stringify(sweep));
+    } catch (e) {
+        console.error('nightly tone sweep failed', e);
+    }
     return { ok: true };
 };

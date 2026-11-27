@@ -54,18 +54,31 @@ export const actions: Record<string, ActionHandler> = {
         const search = (p.search ?? '').trim();
         const family = (p.family ?? '').trim();
         const status = p.status === 'covered' || p.status === 'gaps' ? p.status : 'all';
+        // Same definition as the coverage donut: covered directly, or via an SCF crosswalk (either direction).
         return q(`
-            SELECT c.id, c.ref, c.title, c.family, c.description,
-                   (SELECT count(*)::int FROM clause_control_map m WHERE m.control_id = c.id) AS "mappedClauseCount",
+            WITH c AS (
+              SELECT c.id, c.ref, c.title, c.family, c.description,
+                     (c.metadata->>'parent') IS NOT NULL AS enhancement,
+                     (SELECT count(*)::int FROM clause_control_map m WHERE m.control_id = c.id) AS direct,
+                     (SELECT array_agg(DISTINCT oc.ref ORDER BY oc.ref) FROM control_crosswalk x
+                        JOIN control oc ON oc.id = CASE WHEN x.ext_control_id = c.id THEN x.scf_control_id ELSE x.ext_control_id END
+                        WHERE (x.ext_control_id = c.id OR x.scf_control_id = c.id)
+                          AND EXISTS (SELECT 1 FROM clause_control_map m WHERE m.control_id = oc.id)) AS via
+              FROM control c JOIN control_framework f ON f.id = c.framework_id
+              WHERE f.key = $1 AND ($2 = '' OR c.ref ILIKE '%' || $2 || '%' OR c.title ILIKE '%' || $2 || '%'
+                                    OR c.family ILIKE '%' || $2 || '%' OR c.description ILIKE '%' || $2 || '%')
+                AND ($5 = '' OR COALESCE(c.family, 'Other') = $5))
+            SELECT c.id, c.ref, c.title, c.family, c.description, c.enhancement,
+                   c.direct AS "mappedClauseCount", COALESCE(c.via, '{}') AS "coveredVia",
+                   (c.direct > 0 OR c.via IS NOT NULL) AS covered,
+                   CASE WHEN c.direct > 0 THEN 'direct' WHEN c.via IS NOT NULL THEN 'crosswalk' ELSE 'none' END AS "coverageType",
                    count(*) OVER ()::int AS "totalCount"
-            FROM control c JOIN control_framework f ON f.id = c.framework_id
-            WHERE f.key = $1 AND ($2 = '' OR c.ref ILIKE '%' || $2 || '%' OR c.title ILIKE '%' || $2 || '%'
-                                  OR c.family ILIKE '%' || $2 || '%' OR c.description ILIKE '%' || $2 || '%')
-              AND ($5 = '' OR c.family = $5)
-              AND ($6 = 'all' OR ($6 = 'covered') = EXISTS (SELECT 1 FROM clause_control_map m WHERE m.control_id = c.id))
+            FROM c
+            WHERE ($6 = 'all' OR ($6 = 'covered') = (c.direct > 0 OR c.via IS NOT NULL))
+              AND ($7::boolean OR NOT c.enhancement)
             ORDER BY c.family NULLS LAST, regexp_replace(c.ref, '\\d+', '', 'g'),
                      (substring(c.ref from '\\d+'))::int NULLS FIRST, c.ref
-            LIMIT $3 OFFSET $4`, [p.frameworkKey, search, limit, offset, family, status]);
+            LIMIT $3 OFFSET $4`, [p.frameworkKey, search, limit, offset, family, status, !!p.includeEnhancements]);
     },
 
     'governance.mapClause': async (p, ctx) => {

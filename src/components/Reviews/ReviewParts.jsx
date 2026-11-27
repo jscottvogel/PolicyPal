@@ -3,6 +3,7 @@ import { mutate } from '../../lib/api';
 import { useAuth } from '../../context/AuthContext';
 import { useApi, AsyncView, Chip, fmtDate } from '../ui';
 import { ImpactPanel } from '../Library/ImpactPanel';
+import { ToneScore, ToneSuggestions } from '../Authoring/TonePanel';
 
 export const TIER_TONE = { low: 'green', standard: 'teal', high: 'amber', critical: 'red' };
 const TASK_TONE = { open: 'indigo', approved: 'green', changes: 'amber', rejected: 'red', superseded: 'slate' };
@@ -82,11 +83,22 @@ export function ReviewDetail({ requestId, versionId, onDecided }) {
                 <strong>{r.title}</strong> <span className="muted">v{r.versionLabel}</span>{' '}
                 <TierChip tier={r.tier} /> <Chip>{r.status}</Chip>
                 {r.chainOverride && <Chip tone="amber" title={r.overrideReason}>chain override</Chip>}
+                {r.origin === 'ai' && <Chip tone="violet" title="AI-drafted: includes Tone & Style and Legal stages">✨ AI draft</Chip>}
+                {r.kind === 'refresh' && <Chip tone="amber">↻ tone refresh</Chip>}
               </div>
               <span className="small muted">Submitted {fmtDate(r.createdAt)} by {r.submittedBy}</span>
             </div>
             {r.areas?.length > 0 && <div className="tag-row"><span className="small muted">Areas</span>{r.areas.map((a) => <Chip key={a} tone="violet">{a}</Chip>)}</div>}
             <ChainProgress chain={r.chain} currentStage={r.currentStage} status={r.status} tasks={r.tasks} />
+            {r.kind === 'refresh' && r.attachments && (
+              <div className="panel inset">
+                <h3 className="small muted">Tone re-evaluation (profile v{r.attachments.profileVersion})</h3>
+                <ToneScore score={r.attachments.score} threshold={r.attachments.threshold} />
+                {r.attachments.summary && <p className="small">{r.attachments.summary}</p>}
+                <p className="small muted">Approve to confirm the published text stays as-is, or request changes to send it back to the owner for a new draft.</p>
+                <details className="small"><summary>Clause suggestions ({r.attachments.suggestions?.length || 0})</summary><ToneSuggestions items={r.attachments.suggestions} limit={30} /></details>
+              </div>
+            )}
           </div>
 
           <div className="editor-layout">

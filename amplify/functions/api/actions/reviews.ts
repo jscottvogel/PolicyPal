@@ -2,7 +2,8 @@
 import { getSql } from '../../common/db';
 import { requireAdmin, type ActionHandler, type ActionContext } from '../types';
 import { decideReview, createDraft, saveDraft } from '../../common/lifecycle/workflow';
-import { analyzeVersion, overrideChain, reviewerStatus, canDecide } from '../../common/lifecycle/review-routing';
+import { analyzeVersion, overrideChain, reviewerStatus, canDecide, loadSetting, applyAiDraftStages, loadTemplate } from '../../common/lifecycle/review-routing';
+import { latestAssessment } from '../../common/authoring/tone-store';
 import { listConflicts } from '../../common/lifecycle/conflicts';
 
 const actor = (ctx: ActionContext) => ({ userId: ctx.userId, isAdmin: ctx.isAdmin, email: ctx.email ?? null });
@@ -11,8 +12,8 @@ const ids = (ctx: ActionContext) => [ctx.userId, ...(ctx.email ? [ctx.email] : [
 const REQUEST_COLS = (sql: any) => sql`
     rr.id, rr.version_id AS "versionId", rr.tier, rr.areas, rr.chain, rr.current_stage AS "currentStage", rr.status,
     rr.chain_override AS "chainOverride", rr.override_reason AS "overrideReason", rr.effective_from::text AS "effectiveFrom",
-    rr.submitted_by AS "submittedBy", rr.created_at AS "createdAt", rr.closed_at AS "closedAt",
-    pv.version_label AS "versionLabel", pv.status AS "versionStatus", d.id AS "documentId", d.title, d.department`;
+    rr.submitted_by AS "submittedBy", rr.created_at AS "createdAt", rr.closed_at AS "closedAt", rr.kind, rr.attachments,
+    pv.version_label AS "versionLabel", pv.status AS "versionStatus", pv.origin, d.id AS "documentId", d.title, d.department`;
 
 async function loadRequest(sql: any, where: { id?: string; versionId?: string }) {
     const rows = where.id
@@ -124,11 +125,18 @@ export const actions: Record<string, ActionHandler> = {
                 FROM clause_version cv WHERE cv.policy_version_id = ${p.versionId} AND cv.node_type <> 'list'`,
         ]);
         const brokenRules = rules.filter((r: any) => !r.clausePresent);
+        const [ver] = await sql`SELECT origin FROM policy_version WHERE id = ${p.versionId}`;
+        const origin = ver?.origin ?? 'human';
+        const aiRequired = (await loadSetting(sql, 'ai_draft_extra_stages', true)) !== false;
+        const template = applyAiDraftStages(await loadTemplate(sql, analysis.tier), { origin, required: aiRequired });
+        const [tone, threshold] = await Promise.all([latestAssessment(sql, p.versionId), loadSetting(sql, 'tone_threshold', 70)]);
         return {
             ...analysis,
             conflicts: conflicts.slice(0, 50),
             rules: { linked: rules.length, broken: brokenRules },
             mapping: { total: mapping[0].total, mapped: mapping[0].mapped, unmapped: (mapping[0].unmapped ?? []).slice(0, 25) },
+            origin, aiStagesRequired: origin === 'ai' && aiRequired, template,
+            tone, toneThreshold: Number(threshold) || 70,
             ok: !conflicts.some((c: any) => c.label === 'contradiction') && !brokenRules.length,
         };
     },
@@ -136,7 +144,7 @@ export const actions: Record<string, ActionHandler> = {
     'reviews.overrideChain': async (p, ctx) => {
         requireAdmin(ctx);
         if (!p?.requestId) throw new Error('requestId required');
-        return overrideChain(getSql(), p.requestId, p.stages, p.reason, ctx.userId);
+        return overrideChain(getSql(), p.requestId, p.stages, p.reason, ctx.userId, { waiveAiStages: !!p.waiveAiStages });
     },
 
     /** Admin authoring workspace: every version with its document, routing info and open review stage. */
@@ -145,7 +153,8 @@ export const actions: Record<string, ActionHandler> = {
         const sql: any = getSql();
         return sql`
             SELECT pv.id AS "versionId", pv.version_label AS "versionLabel", pv.status, pv.created_at AS "createdAt",
-                   pv.effective_from::text AS "effectiveFrom", pv.created_by AS "createdBy",
+                   pv.effective_from::text AS "effectiveFrom", pv.created_by AS "createdBy", pv.origin,
+                   rr.kind AS "requestKind",
                    d.id AS "documentId", d.title, d.department, d.owner_id AS "ownerId", d.areas,
                    coalesce(d.sensitivity_override, d.sensitivity) AS tier, d.sensitivity_override IS NOT NULL AS "tierOverridden",
                    rr.id AS "requestId", rr.current_stage AS "currentStage", jsonb_array_length(rr.chain) AS "stageCount",

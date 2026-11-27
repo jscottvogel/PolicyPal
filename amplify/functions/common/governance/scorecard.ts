@@ -105,7 +105,7 @@ WHERE (c.metadata->>'parent') IS NULL AND NOT EXISTS (SELECT 1 FROM cov WHERE co
 ORDER BY leverage DESC, c.ref LIMIT 10`;
 
 /** A document is overdue when its last review (max of published effective_from and any
- *  approved/published/reviewed version_event) is older than 365 days, or it has neither. */
+ *  approved/published/reviewed version_event) is older than $2 days (setting review_overdue_days, default 365), or it has neither. */
 export const POLICIES_SQL = `
 WITH d AS (SELECT * FROM policy_document WHERE $1::text IS NULL OR department = $1),
 pub AS (SELECT DISTINCT ON (pv.document_id) pv.document_id, pv.id, pv.effective_from, pv.approved_at
@@ -122,7 +122,7 @@ SELECT (SELECT count(*)::int FROM d) AS documents,
        (SELECT count(*)::int FROM policy_version pv JOIN d ON d.id = pv.document_id WHERE pv.status IN ('review', 'approved')) AS "inReview",
        (SELECT count(*)::int FROM pub LEFT JOIN rev ON rev.document_id = pub.document_id
          WHERE GREATEST(pub.effective_from::timestamptz, pub.approved_at, rev.at) IS NULL
-            OR GREATEST(pub.effective_from::timestamptz, pub.approved_at, rev.at) < now() - interval '365 days') AS "overdueReview",
+            OR GREATEST(pub.effective_from::timestamptz, pub.approved_at, rev.at) < now() - make_interval(days => COALESCE($2::int, 365))) AS "overdueReview",
        GREATEST((SELECT at FROM pubev), (SELECT max(effective_from)::timestamptz FROM pub)) AS "lastPublished",
        (SELECT count(DISTINCT cl.id)::int FROM clause cl JOIN d ON d.id = cl.document_id) AS "totalClauses",
        (SELECT count(DISTINCT ccm.clause_id)::int FROM clause_control_map ccm JOIN clause cl ON cl.id = ccm.clause_id
@@ -179,12 +179,20 @@ export interface Scorecard {
 const iso = (v: any) => (v == null ? null : v instanceof Date ? v.toISOString() : String(v));
 const r3 = (v: number | null) => (v == null ? null : Math.round(v * 1000) / 1000);
 
+async function overdueSetting(sql: Sql): Promise<number> {
+    try {
+        const rows = rowsOf(await sql.query(`SELECT value FROM review_setting WHERE key = 'review_overdue_days'`, []));
+        return Math.round(Number(rows[0]?.value)) || 365;
+    } catch { return 365; }
+}
+
 export async function computeScorecard(sql: Sql, opts: { department?: string | null; includeEscalations?: boolean } = {}): Promise<Scorecard> {
     const dept = opts.department?.trim() || null;
     const scope = scopeOf(dept);
     const p = [dept];
+    const overdueDays = await overdueSetting(sql);
     const [fw, gaps, pol, conf, esc, ans, last] = await runAll(sql, [
-        [FRAMEWORKS_SQL, p], [GAPS_SQL, p], [POLICIES_SQL, p], [CONFLICTS_SQL, p],
+        [FRAMEWORKS_SQL, p], [GAPS_SQL, p], [POLICIES_SQL, [dept, overdueDays]], [CONFLICTS_SQL, p],
         [ESCALATIONS_SQL, p], [ANSWERS_SQL, p], [LAST_SNAPSHOT_SQL, [scope]],
     ]);
     const prev = last[0];

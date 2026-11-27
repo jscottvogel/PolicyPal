@@ -62,6 +62,8 @@ const mapVersion = (v: any) => ({
     approvedBy: v.approved_by,
     approvedAt: v.approved_at,
     clauseCount: v.clause_count !== undefined ? Number(v.clause_count) : undefined,
+    origin: v.origin ?? 'human',
+    toneProfileVersionId: v.tone_profile_version_id ?? null,
 });
 
 const mapDocument = (doc: any) => ({

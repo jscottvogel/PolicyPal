@@ -39,11 +39,13 @@ export function ControlsTable({ frameworkKey, families = [], gapCount }) {
         {(list) => (
           <div className="table-scroll">
             <table className="table hover">
-              <thead><tr><th>Ref</th><th>Title</th><th>Family</th><th>Clauses</th></tr></thead>
+              <thead><tr><th>Ref</th><th>Title</th><th>Family</th><th>Coverage</th></tr></thead>
               <tbody>{list.map((c) => (
                 <tr key={c.id} id={`control-${c.id}`} tabIndex={0} style={{ cursor: 'pointer' }} onClick={() => setOpen(c.id)} onKeyDown={(e) => { if (e.key === 'Enter') setOpen(c.id); }}>
                   <td className="mono">{c.ref}</td><td>{c.title}</td><td className="muted">{c.family}</td>
-                  <td><Chip tone={c.mappedClauseCount > 0 ? 'green' : 'slate'}>{c.mappedClauseCount ?? 0}</Chip></td>
+                  <td>{c.coverageType === 'direct' ? <Chip tone="green">{c.mappedClauseCount} clause{c.mappedClauseCount === 1 ? '' : 's'}</Chip>
+                    : c.coverageType === 'crosswalk' ? <Chip tone="teal" title="Covered through mapped controls in the crosswalk">via {(c.coveredVia || []).slice(0, 3).join(', ')}{(c.coveredVia || []).length > 3 ? '…' : ''}</Chip>
+                    : <Chip tone="slate">gap</Chip>}</td>
                 </tr>
               ))}</tbody>
             </table>

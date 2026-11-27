@@ -5,7 +5,8 @@ import { TIERS, validateStages, analyzeVersion, type Tier } from '../../common/l
 
 const KEY = /^[a-z][a-z0-9_-]{1,39}$/;
 const strArr = (v: unknown) => (Array.isArray(v) ? v : String(v ?? '').split(',')).map((s) => String(s).trim()).filter(Boolean);
-const SETTING_KEYS = new Set(['critical_area_threshold', 'auto_publish']);
+const SETTING_KEYS = new Set(['critical_area_threshold', 'auto_publish', 'ai_draft_extra_stages', 'tone_threshold', 'review_overdue_days', 'tone_sweep_cap']);
+const NUMERIC: Record<string, [number, number]> = { tone_threshold: [0, 100], review_overdue_days: [30, 1825], tone_sweep_cap: [0, 200] };
 
 export const actions: Record<string, ActionHandler> = {
     /** Everything the Settings page needs in one call. */
@@ -84,6 +85,18 @@ export const actions: Record<string, ActionHandler> = {
     'settings.set': async (p, ctx) => {
         requireAdmin(ctx);
         if (!SETTING_KEYS.has(p?.key)) throw new Error(`Unknown setting ${p?.key}`);
+        if (NUMERIC[p.key]) {
+            const n = Number(p.value), [lo, hi] = NUMERIC[p.key];
+            if (!Number.isFinite(n) || n < lo || n > hi) throw new Error(`${p.key} must be between ${lo} and ${hi}`);
+        }
+        if (p.key === 'ai_draft_extra_stages' && p.value === false) {
+            // AI drafts always get Tone & Style + Legal stages; turning that off is an admin decision on the record.
+            if (!String(p.reason ?? '').trim()) throw new Error('A reason is required to stop adding review stages to AI drafts');
+            await getSql()`INSERT INTO review_setting (key, value, updated_at)
+                           VALUES ('ai_draft_extra_stages_waiver', ${JSON.stringify({ reason: String(p.reason).trim(), by: ctx.email ?? ctx.userId, at: new Date().toISOString() })}::jsonb, now())
+                           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
+            console.warn('ai_draft_extra_stages disabled', ctx.userId, p.reason);
+        }
         await getSql()`INSERT INTO review_setting (key, value, updated_at) VALUES (${p.key}, ${JSON.stringify(p.value)}::jsonb, now())
                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
         return {};

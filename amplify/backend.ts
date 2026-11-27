@@ -71,6 +71,14 @@ apiLambda.addToRolePolicy(new PolicyStatement({
 bucket.grantReadWrite(apiLambda);
 apiLambda.addEnvironment('BUCKET_NAME', bucket.bucketName);
 
+// Nightly tone re-evaluation sweep calls Bedrock.
+const scorecardLambda = backend.scorecardSnapshotFunction.resources.lambda as LambdaFunction;
+scorecardLambda.addToRolePolicy(new PolicyStatement({
+  effect: Effect.ALLOW,
+  actions: ['bedrock:InvokeModel'],
+  resources: ['*'],
+}));
+
 // --- Cedar WASM layer for ABAC in chat (see common/authz/index.ts) ---
 // The nodejs build reads cedar_wasm_bg.wasm from its own dir, so it can't be
 // esbuild-bundled; ship the package verbatim at /opt/nodejs/node_modules.

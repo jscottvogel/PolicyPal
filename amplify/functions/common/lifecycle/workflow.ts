@@ -233,6 +233,8 @@ export interface TransitionInput {
     chainOverride?: unknown; overrideReason?: string;
     /** approve: admin override reason to approve while a staged review is still open. */
     override?: string;
+    /** submit: admin-only waiver of the mandatory AI-draft stages (requires overrideReason; logged). */
+    waiveAiStages?: boolean;
 }
 
 export async function transition(
@@ -252,6 +254,7 @@ export async function transition(
         try {
             const rr = await createReviewRequest(sql, v.id, actor.userId, {
                 chainOverride: p.chainOverride, overrideReason: p.overrideReason, effectiveFrom: p.effectiveFrom, isAdmin: actor.isAdmin,
+                waiveAiStages: p.waiveAiStages,
             });
             reviewRequestId = rr.id;
             comment = `${comment ? comment + ' ' : ''}[${rr.tier}; ${rr.chain.length} stage(s)${p.chainOverride ? `; chain override: ${p.overrideReason}` : ''}]`;
@@ -309,7 +312,8 @@ export async function decideReview(
     opts: { embed?: (t: string) => Promise<number[]>; autoPublish?: boolean } = {},
 ) {
     if (!['approve', 'changes', 'reject'].includes(p.decision)) throw new Error('decision must be approve, changes or reject');
-    const [t] = await sql`SELECT t.*, rr.status AS request_status, rr.current_stage, rr.chain, rr.version_id, rr.effective_from::text AS req_effective_from
+    const [t] = await sql`SELECT t.*, rr.status AS request_status, rr.current_stage, rr.chain, rr.version_id, rr.effective_from::text AS req_effective_from,
+                                 rr.kind AS request_kind
                           FROM review_task t JOIN review_request rr ON rr.id = t.request_id WHERE t.id = ${p.taskId}`;
     if (!t) throw new Error('Review task not found');
     if (t.request_status !== 'open') throw new Error('Review request is closed');
@@ -341,6 +345,11 @@ export async function decideReview(
         const back = returnTarget(t.stage);
         if (back < 0) {
             await sql`UPDATE review_request SET status = 'returned', closed_at = now() WHERE id = ${t.request_id}`;
+            if (t.request_kind === 'refresh') {
+                // Published text stays in force; the owner drafts a new version using the suggestions.
+                await logEvent(sql, t.version_id, 'refresh_changes_requested', actor.userId, `${tag} ${comment ?? ''}`.trim());
+                return { outcome: 'refresh_returned', stage: -1, status: 'published' };
+            }
             await sql`UPDATE policy_version SET status = 'draft', approved_by = NULL, approved_at = NULL, approval_hash = NULL WHERE id = ${t.version_id}`;
             await logEvent(sql, t.version_id, 'rejected', actor.userId, `${tag} returned to author: ${comment ?? ''}`.trim());
             return { outcome: 'returned_to_draft', stage: -1, status: 'draft' };
@@ -356,6 +365,12 @@ export async function decideReview(
         await activateStage(sql, t.request_id, chain, t.stage + 1);
         await logEvent(sql, t.version_id, 'review_advanced', actor.userId, `stage ${t.stage + 2} (${chain[t.stage + 1].name})`);
         return { outcome: 'advanced', stage: t.stage + 1, status: 'review' };
+    }
+
+    if (t.request_kind === 'refresh') {
+        await sql`UPDATE review_request SET status = 'approved', closed_at = now() WHERE id = ${t.request_id}`;
+        await logEvent(sql, t.version_id, 'reviewed', actor.userId, '[tone refresh review complete; text confirmed]');
+        return { outcome: 'refresh_confirmed', stage: t.stage, status: 'published' };
     }
 
     // Final stage complete: approve, then publish on the effective date.

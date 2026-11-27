@@ -15,7 +15,8 @@ export type Quorum = 'all' | 'any';
 export type StageKind = 'areas' | 'roles' | 'owner';
 export type Decision = 'approve' | 'changes' | 'reject';
 
-export interface StageTemplate { name: string; kind: StageKind; roles?: string[]; quorum: Quorum }
+/** `areas` on an 'areas' stage pins it to fixed area keys (e.g. ['tone']) instead of the policy's affected areas. */
+export interface StageTemplate { name: string; kind: StageKind; roles?: string[]; areas?: string[]; quorum: Quorum }
 export interface Slot { slot: string; label: string; assignees: string[] }
 export interface ChainStage { name: string; kind: StageKind; quorum: Quorum; slots: Slot[] }
 export interface AreaDef { key: string; name: string; scf_domains: string[]; frameworks: string[]; high_risk: boolean; enabled?: boolean }
@@ -34,9 +35,36 @@ export function validateStages(stages: unknown): StageTemplate[] {
         const quorum: Quorum = s.quorum === 'any' ? 'any' : 'all';
         const roles = s.kind === 'roles' ? (Array.isArray(s.roles) ? s.roles.map(String).map(norm).filter(Boolean) : []) : undefined;
         if (s.kind === 'roles' && !roles!.length) throw new Error(`Stage ${i + 1}: roles stage needs at least one role`);
-        return { name: String(s.name || `Stage ${i + 1}`), kind: s.kind, quorum, ...(roles ? { roles } : {}) };
+        const areas = s.kind === 'areas' && Array.isArray(s.areas) && s.areas.length ? s.areas.map(String).map(norm).filter(Boolean) : undefined;
+        return { name: String(s.name || `Stage ${i + 1}`), kind: s.kind, quorum, ...(roles ? { roles } : {}), ...(areas ? { areas } : {}) };
     });
 }
+
+// ---------------- AI drafts: mandatory extra stages ----------------
+
+export const TONE_AREA = 'tone';
+export const TONE_STAGE: StageTemplate = { name: 'Tone & Style', kind: 'areas', areas: [TONE_AREA], quorum: 'any' };
+export const LEGAL_STAGE: StageTemplate = { name: 'Legal', kind: 'roles', roles: ['legal'], quorum: 'all' };
+
+const hasToneStage = (t: StageTemplate[]) => t.some((s) => s.kind === 'areas' && (s.areas ?? []).includes(TONE_AREA));
+const hasLegalStage = (t: StageTemplate[]) => t.some((s) => s.kind === 'roles' && (s.roles ?? []).includes('legal'));
+
+/**
+ * AI-drafted versions (origin = 'ai') always get a Tone & Style stage and a Legal stage, inserted before the
+ * final sign-off stage (skipped when the chain already has them). Only an admin waiver (with reason) removes them.
+ */
+export function applyAiDraftStages(template: StageTemplate[], o: { origin?: string | null; required?: boolean; waived?: boolean }): StageTemplate[] {
+    if (o.origin !== 'ai' || o.required === false || o.waived) return template;
+    const extra: StageTemplate[] = [];
+    if (!hasToneStage(template)) extra.push(TONE_STAGE);
+    if (!hasLegalStage(template)) extra.push(LEGAL_STAGE);
+    if (!extra.length) return template;
+    const at = Math.max(0, template.length - 1);
+    return [...template.slice(0, at), ...extra, ...template.slice(at)];
+}
+
+/** True when a chain built from `stages` still contains both AI-draft stages. */
+export const hasAiDraftStages = (stages: StageTemplate[]) => hasToneStage(stages) && hasLegalStage(stages);
 
 /**
  * Build the concrete chain for a submission. Area stages with no affected areas are skipped.
@@ -53,7 +81,7 @@ export function buildChain(
     for (const t of template) {
         let slots: Slot[] = [];
         if (t.kind === 'areas') {
-            slots = p.areas.map((a) => ({ slot: `area:${a}`, label: p.areaNames?.[a] ?? a, assignees: who(p.reviewers[`area:${a}`]) }));
+            slots = (t.areas ?? p.areas).map((a) => ({ slot: `area:${a}`, label: p.areaNames?.[a] ?? a, assignees: who(p.reviewers[`area:${a}`]) }));
         } else if (t.kind === 'roles') {
             slots = (t.roles ?? []).map((r) => ({ slot: `role:${r}`, label: r.length <= 4 ? r.toUpperCase() : r[0].toUpperCase() + r.slice(1), assignees: who(p.reviewers[`role:${r}`]) }));
         } else {
@@ -198,9 +226,22 @@ export async function supersedeOpen(sql: Sql, requestId: string, stage?: number)
     else await sql`UPDATE review_task SET status = 'superseded' WHERE request_id = ${requestId} AND stage = ${stage} AND status = 'open'`;
 }
 
+/** Resolve whether AI-draft stages apply; validates an admin waiver (reason required). */
+export async function aiStagePolicy(sql: Sql, versionId: string, p: { waiveAiStages?: boolean; overrideReason?: string; isAdmin?: boolean }) {
+    const [v] = await sql`SELECT origin FROM policy_version WHERE id = ${versionId}`;
+    const origin = v?.origin ?? 'human';
+    const required = (await loadSetting(sql, 'ai_draft_extra_stages', true)) !== false;
+    const waived = origin === 'ai' && !!p.waiveAiStages;
+    if (waived) {
+        if (!p.isAdmin) throw new Error('Forbidden: only an admin can waive the AI-draft review stages');
+        if (!p.overrideReason?.trim()) throw new Error('A reason is required to waive the AI-draft review stages');
+    }
+    return { origin, required, waived };
+}
+
 export async function createReviewRequest(
     sql: Sql, versionId: string, submitterId: string,
-    p: { chainOverride?: unknown; overrideReason?: string; effectiveFrom?: string | null; isAdmin?: boolean } = {},
+    p: { chainOverride?: unknown; overrideReason?: string; effectiveFrom?: string | null; isAdmin?: boolean; waiveAiStages?: boolean } = {},
 ) {
     const a = await analyzeVersion(sql, versionId);
     let template: StageTemplate[];
@@ -210,6 +251,12 @@ export async function createReviewRequest(
         if (!p.overrideReason?.trim()) throw new Error('A reason is required to override the approval chain');
         template = validateStages(p.chainOverride);
     } else template = await loadTemplate(sql, a.tier);
+    const ai = await aiStagePolicy(sql, versionId, p);
+    template = applyAiDraftStages(template, ai);
+    if (ai.waived) {
+        await sql`INSERT INTO version_event (policy_version_id, event, actor, comment)
+                  VALUES (${versionId}, 'ai_stages_waived', ${submitterId}, ${p.overrideReason!.trim()})`;
+    }
     const areaDefs = await loadAreas(sql);
     const chain = buildChain(template, {
         areas: a.areas, areaNames: Object.fromEntries(areaDefs.map((x) => [x.key, x.name])),
@@ -224,13 +271,19 @@ export async function createReviewRequest(
 }
 
 /** Replace the chain of an open request (admin, with reason). Restarts at stage 1. */
-export async function overrideChain(sql: Sql, requestId: string, stages: unknown, reason: string, actorId: string) {
+export async function overrideChain(sql: Sql, requestId: string, stages: unknown, reason: string, actorId: string, opts: { waiveAiStages?: boolean } = {}) {
     if (!reason?.trim()) throw new Error('A reason is required to override the approval chain');
     const [r] = await sql`SELECT rr.*, d.owner_id FROM review_request rr JOIN policy_version pv ON pv.id = rr.version_id
                           JOIN policy_document d ON d.id = pv.document_id WHERE rr.id = ${requestId}`;
     if (!r || r.status !== 'open') throw new Error('Review request is not open');
+    const ai = await aiStagePolicy(sql, r.version_id, { waiveAiStages: opts.waiveAiStages, overrideReason: reason, isAdmin: true });
+    const template = r.kind === 'refresh' ? validateStages(stages) : applyAiDraftStages(validateStages(stages), ai);
+    if (ai.waived) {
+        await sql`INSERT INTO version_event (policy_version_id, event, actor, comment)
+                  VALUES (${r.version_id}, 'ai_stages_waived', ${actorId}, ${reason.trim()})`;
+    }
     const areaDefs = await loadAreas(sql);
-    const chain = buildChain(validateStages(stages), {
+    const chain = buildChain(template, {
         areas: r.areas, areaNames: Object.fromEntries(areaDefs.map((x) => [x.key, x.name])),
         reviewers: await loadReviewerMap(sql), ownerId: r.owner_id, submitterId: r.submitted_by,
     });
@@ -240,6 +293,34 @@ export async function overrideChain(sql: Sql, requestId: string, stages: unknown
     await sql`INSERT INTO version_event (policy_version_id, event, actor, comment)
               VALUES (${r.version_id}, 'chain_overridden', ${actorId}, ${reason.trim()})`;
     return { chain };
+}
+
+export const REFRESH_TEMPLATE: StageTemplate[] = [TONE_STAGE];
+
+/**
+ * Open a "refresh" review on a (published) version: a Tone & Style stage with the suggested rewrites attached.
+ * Approval closes it and records a 'reviewed' event (resets the review clock); changes/reject close it as returned
+ * without touching the published version — the owner then drafts a new version.
+ */
+export async function openRefreshReview(sql: Sql, versionId: string, attachments: Record<string, unknown>, actorId = 'system') {
+    const existing = await sql`SELECT id FROM review_request WHERE version_id = ${versionId} AND status = 'open' AND kind = 'refresh' LIMIT 1`;
+    if (existing.length) return { id: existing[0].id as string, existing: true };
+    const [v] = await sql`SELECT d.owner_id, coalesce(d.sensitivity_override, d.sensitivity, 'standard') AS tier, d.areas
+                          FROM policy_version pv JOIN policy_document d ON d.id = pv.document_id WHERE pv.id = ${versionId}`;
+    if (!v) throw new Error('Version not found');
+    const areaDefs = await loadAreas(sql, true);
+    const chain = buildChain(REFRESH_TEMPLATE, {
+        areas: [], areaNames: Object.fromEntries(areaDefs.map((x) => [x.key, x.name])),
+        reviewers: await loadReviewerMap(sql), ownerId: v.owner_id, submitterId: null,
+    });
+    const id = randomUUID();
+    await sql`INSERT INTO review_request (id, version_id, tier, areas, chain, current_stage, kind, attachments, submitted_by)
+              VALUES (${id}, ${versionId}, ${v.tier}, ${[TONE_AREA]}::text[], ${JSON.stringify(chain)}::jsonb, 0, 'refresh',
+                      ${JSON.stringify(attachments)}::jsonb, ${actorId})`;
+    await activateStage(sql, id, chain, 0);
+    await sql`INSERT INTO version_event (policy_version_id, event, actor, comment)
+              VALUES (${versionId}, 'refresh_opened', ${actorId}, ${`tone ${attachments.score ?? '?'} < ${attachments.threshold ?? '?'}`})`;
+    return { id, existing: false };
 }
 
 /** Is this user a reviewer (assigned to an area/role or holding an open task)? */
