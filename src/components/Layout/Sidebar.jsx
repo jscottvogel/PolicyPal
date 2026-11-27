@@ -1,20 +1,29 @@
 import { useAuth } from '../../context/AuthContext';
 
+/**
+ * Persona navigation. `who`: 'all' (everyone), 'reviewer' (area/role reviewers and admins), 'admin'.
+ * `section` groups items in the sidebar. Legacy views stay routable via ALIASES.
+ */
 export const NAV = [
-  { id: 'chat', label: 'Ask', icon: '💬' },
-  { id: 'library', label: 'Library', icon: '📚' },
-  { id: 'scorecard', label: 'Scorecard', icon: '📊' },
-  { id: 'editor', label: 'Editor', icon: '✎', admin: true },
-  { id: 'compliance', label: 'Compliance', icon: '🛡', admin: true },
-  { id: 'conflicts', label: 'Conflicts', icon: '⚡', admin: true },
-  { id: 'escalations', label: 'Escalations', icon: '🙋', admin: true },
-  { id: 'rules', label: 'Rules', icon: '⚖', admin: true },
-  { id: 'profile', label: 'Profile', icon: '👤' },
+  { id: 'dashboard', label: 'Dashboard', icon: '◈', who: 'admin', section: 'Workspace' },
+  { id: 'chat', label: 'Ask', icon: '💬', who: 'all', section: 'Workspace' },
+  { id: 'policies', label: 'Policies', icon: '📚', who: 'all', section: 'Workspace' },
+  { id: 'my-reviews', label: 'My Reviews', icon: '📝', who: 'reviewer', section: 'Workspace', badge: true },
+  { id: 'reviews', label: 'Reviews', icon: '🗂', who: 'admin', section: 'Governance' },
+  { id: 'compliance', label: 'Compliance', icon: '🛡', who: 'admin', section: 'Governance' },
+  { id: 'settings', label: 'Settings', icon: '⚙', who: 'admin', section: 'Governance' },
+  { id: 'profile', label: 'Profile', icon: '👤', who: 'all', section: 'Account' },
 ];
 
+/** Old hash routes -> where they live now (reused inside the new pages). */
+export const ALIASES = { library: 'policies', editor: 'policies', conflicts: 'policies', rules: 'settings', escalations: 'settings', scorecard: 'dashboard' };
+
+export const canSee = (n, { isAdmin, isReviewer }) => n.who === 'all' || isAdmin || (n.who === 'reviewer' && isReviewer);
+
 export function Sidebar({ onSignOut, activeTab, setActiveTab, isOpen, onClose, theme, onToggleTheme }) {
-  const { user, isAdmin } = useAuth();
+  const { user, isAdmin, isReviewer, openTasks } = useAuth();
   const name = user?.signInDetails?.loginId || user?.username || 'User';
+  const items = NAV.filter((n) => canSee(n, { isAdmin, isReviewer }));
 
   return (
     <aside className={`sidebar glass ${isOpen ? 'open' : ''}`}>
@@ -27,10 +36,9 @@ export function Sidebar({ onSignOut, activeTab, setActiveTab, isOpen, onClose, t
       </div>
 
       <nav className="sidebar-nav" aria-label="Main">
-        {NAV.filter((n) => !n.admin || isAdmin).map((n, i, arr) => (
+        {items.map((n, i) => (
           <div key={n.id}>
-            {n.admin && !arr[i - 1]?.admin && <div className="nav-section">Administration</div>}
-            {!n.admin && arr[i - 1]?.admin && <div className="nav-section">Account</div>}
+            {n.section !== items[i - 1]?.section && i > 0 && <div className="nav-section">{n.section}</div>}
             <button
               type="button"
               id={`nav-${n.id}`}
@@ -40,6 +48,7 @@ export function Sidebar({ onSignOut, activeTab, setActiveTab, isOpen, onClose, t
             >
               <span className="nav-icon" aria-hidden="true">{n.icon}</span>
               <span>{n.label}</span>
+              {n.badge && openTasks > 0 && <span className="nav-badge" aria-label={`${openTasks} waiting`}>{openTasks}</span>}
             </button>
           </div>
         ))}
@@ -53,7 +62,7 @@ export function Sidebar({ onSignOut, activeTab, setActiveTab, isOpen, onClose, t
           <div className="user-avatar">{name[0].toUpperCase()}</div>
           <div className="user-details">
             <span className="user-name">{name}</span>
-            {isAdmin && <span className="user-badge">Admin</span>}
+            {isAdmin ? <span className="user-badge">Admin</span> : isReviewer ? <span className="user-badge">Reviewer</span> : null}
           </div>
         </div>
         <button type="button" id="sign-out" onClick={onSignOut} className="sign-out-btn">Sign Out</button>

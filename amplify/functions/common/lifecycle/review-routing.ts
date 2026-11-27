@@ -1,0 +1,269 @@
+/**
+ * Review routing: compliance areas -> sensitivity tier -> approval chain -> staged review tasks.
+ *
+ * Pure helpers (buildChain, evaluateStage, deriveSensitivity, suggestAreas, canDecide, returnTarget)
+ * are unit-tested; DB helpers take a neon `sql` tag.
+ */
+import { createHash, randomUUID } from 'crypto';
+import { createRequire } from 'module';
+
+type Sql = any;
+
+export type Tier = 'low' | 'standard' | 'high' | 'critical';
+export const TIERS: Tier[] = ['low', 'standard', 'high', 'critical'];
+export type Quorum = 'all' | 'any';
+export type StageKind = 'areas' | 'roles' | 'owner';
+export type Decision = 'approve' | 'changes' | 'reject';
+
+export interface StageTemplate { name: string; kind: StageKind; roles?: string[]; quorum: Quorum }
+export interface Slot { slot: string; label: string; assignees: string[] }
+export interface ChainStage { name: string; kind: StageKind; quorum: Quorum; slots: Slot[] }
+export interface AreaDef { key: string; name: string; scf_domains: string[]; frameworks: string[]; high_risk: boolean; enabled?: boolean }
+export interface AreaSignal { domain: string | null; frameworks: string[] }
+
+/** Reviewer map keys: `area:<key>` and `role:<key>`; values are user ids or emails. */
+export type ReviewerMap = Record<string, string[]>;
+
+const norm = (s: string) => s.trim().toLowerCase();
+
+export function validateStages(stages: unknown): StageTemplate[] {
+    if (!Array.isArray(stages) || !stages.length) throw new Error('A chain needs at least one stage');
+    return stages.map((s: any, i) => {
+        if (!s || typeof s !== 'object') throw new Error(`Stage ${i + 1} is invalid`);
+        if (!['areas', 'roles', 'owner'].includes(s.kind)) throw new Error(`Stage ${i + 1}: kind must be areas, roles or owner`);
+        const quorum: Quorum = s.quorum === 'any' ? 'any' : 'all';
+        const roles = s.kind === 'roles' ? (Array.isArray(s.roles) ? s.roles.map(String).map(norm).filter(Boolean) : []) : undefined;
+        if (s.kind === 'roles' && !roles!.length) throw new Error(`Stage ${i + 1}: roles stage needs at least one role`);
+        return { name: String(s.name || `Stage ${i + 1}`), kind: s.kind, quorum, ...(roles ? { roles } : {}) };
+    });
+}
+
+/**
+ * Build the concrete chain for a submission. Area stages with no affected areas are skipped.
+ * The submitter is excluded from assignees (separation of duties); an empty assignee list
+ * means any admin can decide that slot.
+ */
+export function buildChain(
+    template: StageTemplate[],
+    p: { areas: string[]; areaNames?: Record<string, string>; reviewers: ReviewerMap; ownerId?: string | null; submitterId?: string | null },
+): ChainStage[] {
+    const sub = p.submitterId ? norm(p.submitterId) : null;
+    const who = (list: string[] = []) => [...new Set(list.filter(Boolean))].filter((a) => norm(a) !== sub);
+    const out: ChainStage[] = [];
+    for (const t of template) {
+        let slots: Slot[] = [];
+        if (t.kind === 'areas') {
+            slots = p.areas.map((a) => ({ slot: `area:${a}`, label: p.areaNames?.[a] ?? a, assignees: who(p.reviewers[`area:${a}`]) }));
+        } else if (t.kind === 'roles') {
+            slots = (t.roles ?? []).map((r) => ({ slot: `role:${r}`, label: r.length <= 4 ? r.toUpperCase() : r[0].toUpperCase() + r.slice(1), assignees: who(p.reviewers[`role:${r}`]) }));
+        } else {
+            slots = [{ slot: 'owner', label: 'Policy owner', assignees: who(p.ownerId ? [p.ownerId] : []) }];
+        }
+        if (!slots.length) continue;
+        out.push({ name: t.name, kind: t.kind, quorum: t.quorum, slots });
+    }
+    if (!out.length) out.push({ name: 'Owner sign-off', kind: 'owner', quorum: 'any', slots: [{ slot: 'owner', label: 'Policy owner', assignees: who(p.ownerId ? [p.ownerId] : []) }] });
+    return out;
+}
+
+/** Outcome of a stage given its task statuses (superseded tasks are ignored). */
+export function evaluateStage(statuses: string[], quorum: Quorum): 'approved' | 'returned' | 'pending' {
+    const live = statuses.filter((s) => s !== 'superseded');
+    if (live.some((s) => s === 'rejected' || s === 'changes')) return 'returned';
+    if (!live.length) return 'pending';
+    if (quorum === 'any') return live.some((s) => s === 'approved') ? 'approved' : 'pending';
+    return live.every((s) => s === 'approved') ? 'approved' : 'pending';
+}
+
+/** Rejection sends the review back ONE stage; -1 means back to draft (author). */
+export const returnTarget = (stage: number) => stage - 1;
+
+export function suggestAreas(signals: AreaSignal[], areas: AreaDef[]): string[] {
+    const hit = new Set<string>();
+    for (const a of areas) {
+        if (a.enabled === false) continue;
+        const doms = new Set(a.scf_domains.map((d) => d.toUpperCase()));
+        const fws = new Set(a.frameworks.map(norm));
+        if (signals.some((s) => (s.domain && doms.has(s.domain.toUpperCase())) || s.frameworks.some((f) => fws.has(norm(f))))) hit.add(a.key);
+    }
+    return areas.filter((a) => hit.has(a.key)).map((a) => a.key);
+}
+
+export function deriveSensitivity(areaKeys: string[], areas: AreaDef[], criticalThreshold = 4): Tier {
+    if (!areaKeys.length) return 'low';
+    if (areaKeys.length >= criticalThreshold) return 'critical';
+    const risky = new Set(areas.filter((a) => a.high_risk).map((a) => a.key));
+    return areaKeys.some((k) => risky.has(k)) ? 'high' : 'standard';
+}
+
+export const effectiveTier = (doc: { sensitivity?: string | null; sensitivity_override?: string | null }): Tier =>
+    ((doc.sensitivity_override || doc.sensitivity || 'standard') as Tier);
+
+export interface Who { userId: string; email?: string | null; isAdmin: boolean }
+
+/** 'assignee' when listed; 'admin' when admin fallback/override; null when not allowed. */
+export function canDecide(assignees: string[], who: Who): 'assignee' | 'admin' | null {
+    const ids = new Set(assignees.map(norm));
+    if (ids.has(norm(who.userId)) || (who.email && ids.has(norm(who.email)))) return 'assignee';
+    if (who.isAdmin) return 'admin';
+    return null;
+}
+
+export const decisionHash = (parts: (string | null | undefined)[]) =>
+    createHash('sha256').update(parts.map((p) => p ?? '').join('\u0000')).digest('hex');
+
+// ============================== DB helpers ==============================
+
+export async function loadAreas(sql: Sql, all = false): Promise<AreaDef[]> {
+    return all
+        ? sql`SELECT key, name, description, scf_domains, frameworks, high_risk, enabled, sort FROM compliance_area ORDER BY sort, key`
+        : sql`SELECT key, name, description, scf_domains, frameworks, high_risk, enabled, sort FROM compliance_area WHERE enabled ORDER BY sort, key`;
+}
+
+export async function loadSetting<T>(sql: Sql, key: string, fallback: T): Promise<T> {
+    const r = await sql`SELECT value FROM review_setting WHERE key = ${key}`;
+    return r.length ? (r[0].value as T) : fallback;
+}
+
+export async function loadTemplate(sql: Sql, tier: Tier): Promise<StageTemplate[]> {
+    const r = await sql`SELECT stages FROM approval_chain_template WHERE tier = ${tier}`;
+    if (!r.length) return [{ name: 'Owner sign-off', kind: 'owner', quorum: 'any' }];
+    return validateStages(r[0].stages);
+}
+
+export async function loadReviewerMap(sql: Sql): Promise<ReviewerMap> {
+    const rows = await sql`SELECT scope, area_key, user_id, email FROM area_reviewer`;
+    const m: ReviewerMap = {};
+    for (const r of rows) (m[`${r.scope}:${r.area_key}`] ??= []).push(r.user_id || r.email);
+    return m;
+}
+
+/** Signals from a version's mapped controls: SCF domain prefix + framework keys (incl. crosswalk targets). */
+export async function areaSignals(sql: Sql, versionId: string): Promise<AreaSignal[]> {
+    const rows = await sql`
+        SELECT f.key AS fw, c.ref, array_remove(array_agg(DISTINCT ef.key), NULL) AS xfw
+        FROM clause_version cv
+        JOIN clause_control_map m ON m.clause_id = cv.clause_id
+        JOIN control c ON c.id = m.control_id
+        JOIN control_framework f ON f.id = c.framework_id
+        LEFT JOIN control_crosswalk x ON x.scf_control_id = c.id
+        LEFT JOIN control ec ON ec.id = x.ext_control_id
+        LEFT JOIN control_framework ef ON ef.id = ec.framework_id
+        WHERE cv.policy_version_id = ${versionId}
+        GROUP BY f.key, c.ref`;
+    return rows.map((r: any) => ({ domain: r.fw === 'scf' ? String(r.ref).split('-')[0] : null, frameworks: [r.fw, ...(r.xfw ?? [])] }));
+}
+
+/**
+ * Pre-check analysis: suggested areas + system sensitivity. Persists derived values on the
+ * document (areas, sensitivity) unless `persist` is false. Admin overrides are preserved.
+ */
+export async function analyzeVersion(sql: Sql, versionId: string, persist = true) {
+    const [v] = await sql`SELECT pv.document_id, d.sensitivity_override, d.sensitivity_reason, d.owner_id, d.owner
+                          FROM policy_version pv JOIN policy_document d ON d.id = pv.document_id WHERE pv.id = ${versionId}`;
+    if (!v) throw new Error('Version not found');
+    const areas = await loadAreas(sql);
+    const signals = await areaSignals(sql, versionId);
+    const suggested = suggestAreas(signals, areas);
+    const threshold = Number(await loadSetting(sql, 'critical_area_threshold', 4)) || 4;
+    const derived = deriveSensitivity(suggested, areas, threshold);
+    if (persist) await sql`UPDATE policy_document SET areas = ${suggested}::text[], sensitivity = ${derived} WHERE id = ${v.document_id}`;
+    return {
+        documentId: v.document_id as string, areas: suggested, mappedControls: signals.length,
+        derivedSensitivity: derived, sensitivityOverride: v.sensitivity_override ?? null, sensitivityReason: v.sensitivity_reason ?? null,
+        tier: effectiveTier({ sensitivity: derived, sensitivity_override: v.sensitivity_override }),
+        ownerId: v.owner_id ?? null,
+    };
+}
+
+export async function getActiveRequest(sql: Sql, versionId: string) {
+    const r = await sql`SELECT * FROM review_request WHERE version_id = ${versionId} AND status = 'open' ORDER BY created_at DESC LIMIT 1`;
+    return r[0] ?? null;
+}
+
+/** Insert open tasks for a stage of the chain snapshot and notify assignees. */
+export async function activateStage(sql: Sql, requestId: string, chain: ChainStage[], stage: number) {
+    const s = chain[stage];
+    if (!s) throw new Error(`Stage ${stage} does not exist`);
+    for (const slot of s.slots) {
+        await sql`INSERT INTO review_task (request_id, stage, slot, label, assignees)
+                  VALUES (${requestId}, ${stage}, ${slot.slot}, ${slot.label}, ${slot.assignees}::text[])`;
+    }
+    await sql`UPDATE review_request SET current_stage = ${stage} WHERE id = ${requestId}`;
+    notifyStage(s, requestId).catch((e) => console.error('review notify failed', e));
+}
+
+export async function supersedeOpen(sql: Sql, requestId: string, stage?: number) {
+    if (stage == null) await sql`UPDATE review_task SET status = 'superseded' WHERE request_id = ${requestId} AND status = 'open'`;
+    else await sql`UPDATE review_task SET status = 'superseded' WHERE request_id = ${requestId} AND stage = ${stage} AND status = 'open'`;
+}
+
+export async function createReviewRequest(
+    sql: Sql, versionId: string, submitterId: string,
+    p: { chainOverride?: unknown; overrideReason?: string; effectiveFrom?: string | null; isAdmin?: boolean } = {},
+) {
+    const a = await analyzeVersion(sql, versionId);
+    let template: StageTemplate[];
+    const override = p.chainOverride != null;
+    if (override) {
+        if (!p.isAdmin) throw new Error('Forbidden: chain override requires admin');
+        if (!p.overrideReason?.trim()) throw new Error('A reason is required to override the approval chain');
+        template = validateStages(p.chainOverride);
+    } else template = await loadTemplate(sql, a.tier);
+    const areaDefs = await loadAreas(sql);
+    const chain = buildChain(template, {
+        areas: a.areas, areaNames: Object.fromEntries(areaDefs.map((x) => [x.key, x.name])),
+        reviewers: await loadReviewerMap(sql), ownerId: a.ownerId, submitterId,
+    });
+    const id = randomUUID();
+    await sql`INSERT INTO review_request (id, version_id, tier, areas, chain, current_stage, chain_override, override_reason, effective_from, submitted_by)
+              VALUES (${id}, ${versionId}, ${a.tier}, ${a.areas}::text[], ${JSON.stringify(chain)}::jsonb, 0, ${override},
+                      ${override ? p.overrideReason!.trim() : null}, ${p.effectiveFrom || null}, ${submitterId})`;
+    await activateStage(sql, id, chain, 0);
+    return { id, tier: a.tier, areas: a.areas, chain };
+}
+
+/** Replace the chain of an open request (admin, with reason). Restarts at stage 1. */
+export async function overrideChain(sql: Sql, requestId: string, stages: unknown, reason: string, actorId: string) {
+    if (!reason?.trim()) throw new Error('A reason is required to override the approval chain');
+    const [r] = await sql`SELECT rr.*, d.owner_id FROM review_request rr JOIN policy_version pv ON pv.id = rr.version_id
+                          JOIN policy_document d ON d.id = pv.document_id WHERE rr.id = ${requestId}`;
+    if (!r || r.status !== 'open') throw new Error('Review request is not open');
+    const areaDefs = await loadAreas(sql);
+    const chain = buildChain(validateStages(stages), {
+        areas: r.areas, areaNames: Object.fromEntries(areaDefs.map((x) => [x.key, x.name])),
+        reviewers: await loadReviewerMap(sql), ownerId: r.owner_id, submitterId: r.submitted_by,
+    });
+    await supersedeOpen(sql, requestId);
+    await sql`UPDATE review_request SET chain = ${JSON.stringify(chain)}::jsonb, chain_override = true, override_reason = ${reason.trim()} WHERE id = ${requestId}`;
+    await activateStage(sql, requestId, chain, 0);
+    await sql`INSERT INTO version_event (policy_version_id, event, actor, comment)
+              VALUES (${r.version_id}, 'chain_overridden', ${actorId}, ${reason.trim()})`;
+    return { chain };
+}
+
+/** Is this user a reviewer (assigned to an area/role or holding an open task)? */
+export async function reviewerStatus(sql: Sql, who: { userId: string; email?: string | null }) {
+    const ids = [who.userId, ...(who.email ? [who.email.toLowerCase()] : [])];
+    const [r] = await sql`
+        SELECT (SELECT count(*)::int FROM area_reviewer WHERE user_id = ANY(${ids}::text[]) OR lower(email) = ANY(${ids}::text[])) AS assignments,
+               (SELECT count(*)::int FROM review_task t JOIN review_request rr ON rr.id = t.request_id
+                 WHERE t.status = 'open' AND rr.status = 'open'
+                   AND EXISTS (SELECT 1 FROM unnest(t.assignees) a WHERE lower(a) = ANY(${ids.map((x) => x.toLowerCase())}::text[]))) AS open_tasks`;
+    return { isReviewer: r.assignments > 0 || r.open_tasks > 0, assignments: r.assignments as number, openTasks: r.open_tasks as number };
+}
+
+// Optional SES email (same lazy pattern as escalation.ts). Requires REVIEW_EMAIL_FROM.
+async function notifyStage(stage: ChainStage, requestId: string) {
+    const from = process.env.REVIEW_EMAIL_FROM;
+    const to = stage.slots.flatMap((s) => s.assignees).filter((a) => a.includes('@'));
+    if (!from || !to.length) return;
+    const req = createRequire(import.meta.url);
+    const ses = req(['@aws-sdk', 'client-sesv2'].join('/'));
+    const client = new ses.SESv2Client({ region: process.env.AWS_REGION });
+    await client.send(new ses.SendEmailCommand({
+        FromEmailAddress: from,
+        Destination: { ToAddresses: [...new Set(to)] },
+        Content: { Simple: { Subject: { Data: `PolicyPal: review needed (${stage.name})` }, Body: { Text: { Data: `A policy is awaiting your review. Request ${requestId}.` } } } },
+    }));
+}

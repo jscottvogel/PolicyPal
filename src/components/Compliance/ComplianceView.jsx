@@ -2,6 +2,64 @@ import { useEffect, useState } from 'react';
 import { callApi, mutate } from '../../lib/api';
 import { downloadText } from '../../lib/pmToMarkdown';
 import { useApi, PageHeader, AsyncView, Chip, Loading, ErrorBox, Empty } from '../ui';
+import ControlDrawer from './ControlDrawer';
+
+const PAGE = 100;
+
+/** Paged control list with family + coverage filters; clicking a row opens the ControlDrawer. */
+export function ControlsTable({ frameworkKey, families = [], gapCount }) {
+  const [search, setSearch] = useState('');
+  const [debounced, setDebounced] = useState('');
+  const [family, setFamily] = useState('');
+  const [status, setStatus] = useState('all');
+  const [offset, setOffset] = useState(0);
+  const [open, setOpen] = useState(null);
+  useEffect(() => { const t = setTimeout(() => setDebounced(search), 300); return () => clearTimeout(t); }, [search]);
+  useEffect(() => { setOffset(0); }, [frameworkKey, debounced, family, status]);
+  useEffect(() => { setFamily(''); }, [frameworkKey]);
+  const rows = useApi('governance.listControls', { frameworkKey, search: debounced || undefined, family: family || undefined, status, limit: PAGE, offset }, { skip: !frameworkKey });
+  const total = rows.data?.[0]?.totalCount ?? 0;
+  const end = Math.min(offset + PAGE, total);
+  return (
+    <div className="panel glass">
+      <h2 className="panel-title">Controls {gapCount != null && <Chip tone="red">{gapCount} gaps</Chip>}</h2>
+      <div className="toolbar wrap">
+        <div className="segmented" role="tablist">
+          {[['all', 'All'], ['covered', 'Covered'], ['gaps', 'Gaps']].map(([k, l]) => (
+            <button type="button" role="tab" key={k} id={`controls-status-${k}`} aria-selected={status === k} className={status === k ? 'active' : ''} onClick={() => setStatus(k)}>{l}</button>
+          ))}
+        </div>
+        <select id="controls-family" value={family} onChange={(e) => setFamily(e.target.value)}>
+          <option value="">All families / domains</option>
+          {families.map((f) => <option key={f.family} value={f.family}>{f.family} ({f.covered}/{f.total})</option>)}
+        </select>
+        <input id="controls-search" type="search" className="search" placeholder="Search controls…" value={search} onChange={(e) => setSearch(e.target.value)} />
+      </div>
+      <AsyncView state={rows} emptyTitle="No controls match">
+        {(list) => (
+          <div className="table-scroll">
+            <table className="table hover">
+              <thead><tr><th>Ref</th><th>Title</th><th>Family</th><th>Clauses</th></tr></thead>
+              <tbody>{list.map((c) => (
+                <tr key={c.id} id={`control-${c.id}`} tabIndex={0} style={{ cursor: 'pointer' }} onClick={() => setOpen(c.id)} onKeyDown={(e) => { if (e.key === 'Enter') setOpen(c.id); }}>
+                  <td className="mono">{c.ref}</td><td>{c.title}</td><td className="muted">{c.family}</td>
+                  <td><Chip tone={c.mappedClauseCount > 0 ? 'green' : 'slate'}>{c.mappedClauseCount ?? 0}</Chip></td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+      </AsyncView>
+      <div className="toolbar">
+        <span className="small muted" id="controls-range">{total ? `${offset + 1}–${end} of ${total}` : '0 controls'}</span>
+        <span style={{ flex: 1 }} />
+        <button type="button" id="controls-prev" className="btn btn-ghost btn-sm" disabled={offset === 0 || rows.loading} onClick={() => setOffset(Math.max(0, offset - PAGE))}>← Prev</button>
+        <button type="button" id="controls-next" className="btn btn-ghost btn-sm" disabled={end >= total || rows.loading} onClick={() => setOffset(offset + PAGE)}>Next →</button>
+      </div>
+      {open && <ControlDrawer controlId={open} onClose={() => setOpen(null)} />}
+    </div>
+  );
+}
 
 export function Donut({ covered = 0, total = 0, size = 160 }) {
   const pct = total ? covered / total : 0;
@@ -76,12 +134,8 @@ function MapPanel({ frameworkKey }) {
 export function ComplianceView() {
   const fws = useApi('governance.listFrameworks', {});
   const [fw, setFw] = useState('');
-  const [search, setSearch] = useState('');
-  const [debounced, setDebounced] = useState('');
-  useEffect(() => { const t = setTimeout(() => setDebounced(search), 300); return () => clearTimeout(t); }, [search]);
   useEffect(() => { if (!fw && fws.data?.length) setFw(fws.data[0].key); }, [fws.data, fw]);
   const cov = useApi('governance.coverage', { frameworkKey: fw }, { skip: !fw });
-  const controls = useApi('governance.listControls', { frameworkKey: fw, search: debounced || undefined, limit: 100 }, { skip: !fw });
   const [exporting, setExporting] = useState(false);
 
   const exportOscal = async () => {
@@ -128,34 +182,7 @@ export function ComplianceView() {
               </ul>
             </div>
           </div>
-          <div className="grid-2">
-            <div className="panel glass">
-              <h2 className="panel-title">Gaps <Chip tone="red">{cov.data?.gaps?.length ?? 0}</Chip></h2>
-              <div className="table-scroll">
-                <table className="table">
-                  <thead><tr><th>Control</th><th>Title</th></tr></thead>
-                  <tbody>{(cov.data?.gaps || []).slice(0, 200).map((g) => <tr key={g.ref}><td className="mono">{g.ref}</td><td>{g.title}</td></tr>)}</tbody>
-                </table>
-              </div>
-            </div>
-            <div className="panel glass">
-              <h2 className="panel-title">Controls</h2>
-              <input id="controls-search" type="search" className="search" placeholder="Search controls…" value={search} onChange={(e) => setSearch(e.target.value)} />
-              <AsyncView state={controls} emptyTitle="No controls match">
-                {(rows) => (
-                  <div className="table-scroll">
-                    <table className="table">
-                      <thead><tr><th>Ref</th><th>Title</th><th>Family</th><th>Clauses</th></tr></thead>
-                      <tbody>{rows.map((c) => (
-                        <tr key={c.id}><td className="mono">{c.ref}</td><td>{c.title}</td><td className="muted">{c.family}</td>
-                          <td><Chip tone={c.mappedClauseCount > 0 ? 'green' : 'slate'}>{c.mappedClauseCount ?? 0}</Chip></td></tr>
-                      ))}</tbody>
-                    </table>
-                  </div>
-                )}
-              </AsyncView>
-            </div>
-          </div>
+          <ControlsTable frameworkKey={fw} families={cov.data?.families || []} gapCount={cov.data ? (cov.data.total - cov.data.covered) : null} />
           <MapPanel frameworkKey={fw} />
         </>
       )}

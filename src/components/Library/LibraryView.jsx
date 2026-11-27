@@ -3,7 +3,7 @@ import { callApi } from '../../lib/api';
 import { downloadText } from '../../lib/pmToMarkdown';
 import { useAuth } from '../../context/AuthContext';
 import { useApi, PageHeader, AsyncView, Chip, Drawer, Loading, ErrorBox, Empty, fmtDate, today } from '../ui';
-import { GraphView } from './GraphView';
+import { ImpactPanel } from './ImpactPanel';
 import { ImportMarkdownModal } from './ImportMarkdownModal';
 
 const UploadInterface = lazy(() => import('../Upload/UploadInterface').then((m) => ({ default: m.UploadInterface })));
@@ -88,7 +88,7 @@ function ClauseDrawer({ clause, onClose, onJump }) {
   );
 }
 
-function DocumentView({ doc, onBack }) {
+export function DocumentView({ doc, onBack, simple = false, backLabel = '← Library' }) {
   const detail = useApi('library.getDocument', { documentId: doc.id });
   const [versionId, setVersionId] = useState(doc.currentVersion?.id || null);
   const [asOf, setAsOf] = useState('');
@@ -97,7 +97,7 @@ function DocumentView({ doc, onBack }) {
   const effectiveVersion = versionId || detail.data?.versions?.[0]?.id;
   const tree = useApi('library.getVersionTree', { versionId: effectiveVersion }, { skip: !effectiveVersion || !!asOf || mode !== 'tree' });
   const asOfState = useApi('library.clausesAsOf', { documentId: doc.id, asOf }, { skip: !asOf || mode !== 'tree' });
-  const graph = useApi('library.graph', { documentId: doc.id }, { skip: mode !== 'graph' });
+  const [impactClause, setImpactClause] = useState(null);
   const [exporting, setExporting] = useState(false);
   const clausesState = asOf ? asOfState : { ...tree, data: tree.data?.clauses ?? (tree.data ? [] : null) };
   const allClauses = clausesState.data || [];
@@ -114,12 +114,12 @@ function DocumentView({ doc, onBack }) {
     }
   };
 
-  const versions = detail.data?.versions || [];
+  const versions = (detail.data?.versions || []).filter((v) => !simple || v.status === 'published' || v.status === 'retired');
   return (
     <section className="doc-view fade-in">
       <PageHeader title={doc.title} subtitle={[doc.department, (doc.jurisdictions || []).join(', ')].filter(Boolean).join(' · ') || 'Policy document'}>
-        <button type="button" id="doc-back" className="btn btn-ghost" onClick={onBack}>← Library</button>
-        <button type="button" id="doc-export-akn" className="btn btn-secondary" onClick={exportAkn} disabled={!effectiveVersion || exporting}>{exporting ? 'Exporting…' : '⇩ Export Akoma Ntoso'}</button>
+        <button type="button" id="doc-back" className="btn btn-ghost" onClick={onBack}>{backLabel}</button>
+        {!simple && <button type="button" id="doc-export-akn" className="btn btn-secondary" onClick={exportAkn} disabled={!effectiveVersion || exporting}>{exporting ? 'Exporting…' : '⇩ Export Akoma Ntoso'}</button>}
       </PageHeader>
 
       <div className="panel glass">
@@ -140,10 +140,10 @@ function DocumentView({ doc, onBack }) {
       </div>
 
       <div className="toolbar">
-        <div className="segmented" role="tablist">
+        {!simple && <div className="segmented" role="tablist">
           <button type="button" role="tab" id="doc-tab-tree" aria-selected={mode === 'tree'} className={mode === 'tree' ? 'active' : ''} onClick={() => setMode('tree')}>Clause tree</button>
-          <button type="button" role="tab" id="doc-tab-graph" aria-selected={mode === 'graph'} className={mode === 'graph' ? 'active' : ''} onClick={() => setMode('graph')}>Relationship graph</button>
-        </div>
+          <button type="button" role="tab" id="doc-tab-impact" aria-selected={mode === 'impact'} className={mode === 'impact' ? 'active' : ''} onClick={() => setMode('impact')}>Impact</button>
+        </div>}
         {mode === 'tree' && (
           <label className="field inline" htmlFor="doc-asof">
             <span>View as of</span>
@@ -153,17 +153,15 @@ function DocumentView({ doc, onBack }) {
         )}
       </div>
 
-      <div className="panel glass">
-        {mode === 'tree' ? (
+      {mode === 'tree' ? (
+        <div className="panel glass">
           <AsyncView state={clausesState} emptyTitle="No clauses" emptyIcon="§">
-            {(clauses) => <ClauseTree clauses={clauses} onSelect={setSelected} />}
+            {(clauses) => <ClauseTree clauses={clauses} onSelect={(c) => { setSelected(c); setImpactClause(c); }} />}
           </AsyncView>
-        ) : (
-          <AsyncView state={graph} emptyTitle="No graph data">
-            {(g) => <GraphView data={g} onNodeClick={(n) => { const c = allClauses.find((x) => x.clauseId === n.id); if (c) setSelected(c); }} />}
-          </AsyncView>
-        )}
-      </div>
+        </div>
+      ) : (
+        <ImpactPanel versionId={effectiveVersion} clauseId={impactClause?.clauseId} clauseLabel={impactClause?.num || impactClause?.eid} onClearClause={() => setImpactClause(null)} />
+      )}
       <ClauseDrawer clause={selected} onClose={() => setSelected(null)} onJump={(id) => setSelected(allClauses.find((c) => c.clauseId === id) || null)} />
     </section>
   );
@@ -187,7 +185,6 @@ export function LibraryView() {
       <div className="toolbar">
         <div className="segmented" role="tablist">
           <button type="button" role="tab" id="library-tab-docs" aria-selected={tab === 'docs'} className={tab === 'docs' ? 'active' : ''} onClick={() => setTab('docs')}>Documents</button>
-          <button type="button" role="tab" id="library-tab-graph" aria-selected={tab === 'graph'} className={tab === 'graph' ? 'active' : ''} onClick={() => setTab('graph')}>Corpus graph</button>
           {isAdmin && <button type="button" role="tab" id="library-tab-ingest" aria-selected={tab === 'ingest'} className={tab === 'ingest' ? 'active' : ''} onClick={() => setTab('ingest')}>Ingest PDFs</button>}
         </div>
         {tab === 'docs' && <input id="library-search" className="search" type="search" placeholder="Search documents…" value={q} onChange={(e) => setQ(e.target.value)} />}
@@ -217,18 +214,12 @@ export function LibraryView() {
           )}
         </AsyncView>
       )}
-      {tab === 'graph' && <CorpusGraph />}
       {tab === 'ingest' && isAdmin && (
         <Suspense fallback={<Loading />}><div className="panel glass legacy"><UploadInterface /></div></Suspense>
       )}
       <ImportMarkdownModal open={importOpen} onClose={() => setImportOpen(false)} onImported={() => docs.reload()} />
     </section>
   );
-}
-
-function CorpusGraph() {
-  const g = useApi('library.graph', {});
-  return <AsyncView state={g} emptyTitle="No relationships yet">{(d) => <GraphView data={d} />}</AsyncView>;
 }
 
 export default LibraryView;

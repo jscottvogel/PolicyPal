@@ -384,7 +384,7 @@ export async function upsertControlText(sql: Sql, items: ControlText[], o: Upser
     return {
         frameworkKey: o.frameworkKey, parsed: items.length, dbControls: db.length, stubsBefore,
         matched, ancestorFilled, inserted, unmatchedDb: unmatched,
-        matchRate: stubsBefore ? Math.round((matched / db.length) * 1000) / 10 : 0,
+        matchRate: db.length ? Math.round((matched / db.length) * 1000) / 10 : 0,
     };
 }
 

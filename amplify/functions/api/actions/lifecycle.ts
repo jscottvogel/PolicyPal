@@ -5,7 +5,7 @@ import { diffClauses } from '../../common/lifecycle/diff';
 import { detectConflicts, listConflicts, resolveConflict } from '../../common/lifecycle/conflicts';
 import { markdownToProsemirror, prosemirrorToMarkdown } from '../../common/lifecycle/prosemirror';
 
-const actor = (ctx: ActionContext) => ({ userId: ctx.userId, isAdmin: ctx.isAdmin });
+const actor = (ctx: ActionContext) => ({ userId: ctx.userId, isAdmin: ctx.isAdmin, email: ctx.email ?? null });
 const step = (t: Transition): ActionHandler => (p, ctx) => transition(getSql(), t, p, actor(ctx));
 
 const loadDiffClauses = async (versionId: string) => {

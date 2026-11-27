@@ -52,6 +52,8 @@ export const actions: Record<string, ActionHandler> = {
         const limit = Math.min(Math.max(Number(p.limit) || 50, 1), 500);
         const offset = Math.max(Number(p.offset) || 0, 0);
         const search = (p.search ?? '').trim();
+        const family = (p.family ?? '').trim();
+        const status = p.status === 'covered' || p.status === 'gaps' ? p.status : 'all';
         return q(`
             SELECT c.id, c.ref, c.title, c.family, c.description,
                    (SELECT count(*)::int FROM clause_control_map m WHERE m.control_id = c.id) AS "mappedClauseCount",
@@ -59,9 +61,11 @@ export const actions: Record<string, ActionHandler> = {
             FROM control c JOIN control_framework f ON f.id = c.framework_id
             WHERE f.key = $1 AND ($2 = '' OR c.ref ILIKE '%' || $2 || '%' OR c.title ILIKE '%' || $2 || '%'
                                   OR c.family ILIKE '%' || $2 || '%' OR c.description ILIKE '%' || $2 || '%')
+              AND ($5 = '' OR c.family = $5)
+              AND ($6 = 'all' OR ($6 = 'covered') = EXISTS (SELECT 1 FROM clause_control_map m WHERE m.control_id = c.id))
             ORDER BY c.family NULLS LAST, regexp_replace(c.ref, '\\d+', '', 'g'),
                      (substring(c.ref from '\\d+'))::int NULLS FIRST, c.ref
-            LIMIT $3 OFFSET $4`, [p.frameworkKey, search, limit, offset]);
+            LIMIT $3 OFFSET $4`, [p.frameworkKey, search, limit, offset, family, status]);
     },
 
     'governance.mapClause': async (p, ctx) => {

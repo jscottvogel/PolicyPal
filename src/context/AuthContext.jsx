@@ -1,17 +1,31 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { getCurrentUser, fetchAuthSession } from 'aws-amplify/auth';
 import { Hub } from 'aws-amplify/utils';
+import { callApi } from '../lib/api';
 
 const AuthContext = createContext({
     user: null,
     isAdmin: false,
-    loading: true
+    loading: true,
+    isReviewer: false,
+    openTasks: 0,
+    refreshReviews: () => {},
 });
 
 export const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(null);
     const [isAdmin, setIsAdmin] = useState(false);
     const [loading, setLoading] = useState(true);
+    const [review, setReview] = useState({ isReviewer: false, openTasks: 0 });
+
+    const refreshReviews = useCallback(async () => {
+        try {
+            const r = await callApi('reviews.me');
+            setReview({ isReviewer: !!r?.isReviewer, openTasks: Number(r?.openTasks) || 0 });
+        } catch {
+            setReview({ isReviewer: false, openTasks: 0 });
+        }
+    }, []);
 
     const checkUser = async () => {
         try {
@@ -21,6 +35,7 @@ export const AuthProvider = ({ children }) => {
 
             setUser(currentUser);
             setIsAdmin(groups.includes('Admins'));
+            refreshReviews();
         } catch (e) {
             setUser(null);
             setIsAdmin(false);
@@ -49,7 +64,7 @@ export const AuthProvider = ({ children }) => {
     }, []);
 
     return (
-        <AuthContext.Provider value={{ user, isAdmin, loading }}>
+        <AuthContext.Provider value={{ user, isAdmin, loading, ...review, refreshReviews }}>
             {children}
         </AuthContext.Provider>
     );

@@ -73,7 +73,7 @@ function DiffView({ rows }) {
   );
 }
 
-function VersionEditor({ doc, version, versions, onChanged }) {
+export function VersionEditor({ doc, version, versions, onChanged, onRequestSubmit, extraSide }) {
   const [status, setStatus] = useState(version.status);
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState('');
@@ -125,6 +125,10 @@ function VersionEditor({ doc, version, versions, onChanged }) {
     return mutate('lifecycle.saveDraft', { versionId: version.id, prosemirror, markdown: pmToMarkdown(prosemirror) });
   });
   const wf = (verb, extra = {}) => run(verb[0].toUpperCase() + verb.slice(1), () => mutate(`lifecycle.${verb}`, { versionId: version.id, comment: comment || undefined, ...extra }));
+  const approve = () => {
+    const reason = window.prompt('Approving outside the review chain is an admin override. Reason (required):');
+    if (reason?.trim()) wf('approve', { override: reason.trim() });
+  };
 
   return (
     <div className="editor-layout">
@@ -140,12 +144,13 @@ function VersionEditor({ doc, version, versions, onChanged }) {
         )}
       </div>
       <aside className="editor-side">
+        {extraSide}
         <div className="panel glass">
           <h2 className="panel-title">Workflow</h2>
           <label className="field"><span>Comment</span><input id="wf-comment" value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Optional note" /></label>
           <div className="btn-grid">
-            <button type="button" id="wf-submit" className="btn btn-secondary" disabled={!!busy || status !== 'draft'} onClick={() => wf('submit')}>Submit</button>
-            <button type="button" id="wf-approve" className="btn btn-secondary" disabled={!!busy || !['in_review', 'submitted', 'review'].includes(status)} onClick={() => wf('approve')}>Approve</button>
+            <button type="button" id="wf-submit" className="btn btn-secondary" disabled={!!busy || status !== 'draft'} onClick={() => (onRequestSubmit ? onRequestSubmit() : wf('submit'))}>Submit</button>
+            <button type="button" id="wf-approve" className="btn btn-secondary" title="Admin override of the review chain" disabled={!!busy || !['in_review', 'submitted', 'review'].includes(status)} onClick={approve}>Override approve</button>
             <button type="button" id="wf-reject" className="btn btn-danger" disabled={!!busy || !['in_review', 'submitted', 'review'].includes(status)} onClick={() => wf('reject')}>Reject</button>
             <button type="button" id="wf-retire" className="btn btn-danger" disabled={!!busy || status !== 'published'} onClick={() => wf('retire')}>Retire</button>
           </div>

@@ -1,21 +1,21 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Authenticator } from '@aws-amplify/ui-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { Sidebar, NAV } from './components/Layout/Sidebar';
+import { Sidebar, NAV, ALIASES } from './components/Layout/Sidebar';
 import { ChatInterface } from './components/Chat/ChatInterface';
 import { Loading, Restricted } from './components/ui';
 import './App.css';
 
-const LibraryView = lazy(() => import('./components/Library/LibraryView'));
-const EditorView = lazy(() => import('./components/Editor/EditorView'));
+const DashboardPage = lazy(() => import('./components/Dashboard/DashboardPage'));
+const PoliciesPage = lazy(() => import('./components/Policies/PoliciesPage'));
+const MyReviews = lazy(() => import('./components/Reviews/MyReviews'));
+const ReviewsAdmin = lazy(() => import('./components/Reviews/ReviewsAdmin'));
 const ComplianceView = lazy(() => import('./components/Compliance/ComplianceView'));
-const ConflictsView = lazy(() => import('./components/Conflicts/ConflictsView'));
-const EscalationsView = lazy(() => import('./components/Escalations/EscalationsView'));
-const RulesView = lazy(() => import('./components/Rules/RulesView'));
+const SettingsPage = lazy(() => import('./components/Settings/SettingsPage'));
 const ProfileView = lazy(() => import('./components/Profile/ProfileView'));
-const ScorecardView = lazy(() => import('./components/Scorecard/ScorecardView'));
 
-const VIEWS = { library: LibraryView, editor: EditorView, compliance: ComplianceView, conflicts: ConflictsView, escalations: EscalationsView, rules: RulesView, profile: ProfileView, scorecard: ScorecardView };
+const VIEWS = { dashboard: DashboardPage, policies: PoliciesPage, 'my-reviews': MyReviews, reviews: ReviewsAdmin, compliance: ComplianceView, settings: SettingsPage, profile: ProfileView };
+const resolve = (h) => (h === 'chat' || h in VIEWS ? h : ALIASES[h] || null);
 
 function useTheme() {
   const [theme, setTheme] = useState(() => localStorage.getItem('pp-theme') || 'dark');
@@ -28,17 +28,18 @@ function useTheme() {
 
 function AppContent({ signOut, theme, toggleTheme }) {
   const { isAdmin, loading } = useAuth();
-  const [activeTab, setActiveTab] = useState(() => (location.hash.slice(1) in VIEWS || location.hash === '#chat' ? location.hash.slice(1) : 'chat'));
+  const [activeTab, setActiveTab] = useState(() => resolve(location.hash.slice(1)) || '');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  useEffect(() => { history.replaceState(null, '', `#${activeTab}`); }, [activeTab]);
+  useEffect(() => { if (!activeTab && !loading) setActiveTab(isAdmin ? 'dashboard' : 'chat'); }, [activeTab, loading, isAdmin]);
+  useEffect(() => { if (activeTab) history.replaceState(null, '', `#${activeTab}`); }, [activeTab]);
   useEffect(() => {
-    const onHash = () => { const h = location.hash.slice(1); if (h in VIEWS || h === 'chat') setActiveTab(h); };
+    const onHash = () => { const h = resolve(location.hash.slice(1)); if (h) setActiveTab(h); };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
   const nav = NAV.find((n) => n.id === activeTab);
-  const restricted = nav?.admin && !isAdmin && !loading;
+  const restricted = nav?.who === 'admin' && !loading && !isAdmin;
   const View = VIEWS[activeTab];
 
   return (

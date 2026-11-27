@@ -1,6 +1,6 @@
 import { getSql } from '../../common/db';
 import { requireAdmin, type ActionHandler } from '../types';
-import { normalizerFor, looseRefKey, upsertControlText, type ControlText } from '../../common/governance/control-text';
+import { normalizerFor, looseRefKey, upsertControlText, parseCsv, tableToControls, type ControlText } from '../../common/governance/control-text';
 
 const q = async (text: string, params: any[] = []): Promise<any[]> => {
     const r: any = await getSql().query(text, params);
@@ -98,7 +98,9 @@ export const actions: Record<string, ActionHandler> = {
         requireAdmin(ctx);
         const key = String(p?.frameworkKey ?? '').trim();
         if (!/^[a-z0-9][a-z0-9.-]{1,60}$/.test(key)) throw new Error('frameworkKey required (lowercase, e.g. iso27001-2022)');
-        const rows: ControlText[] = (Array.isArray(p?.rows) ? p.rows : [])
+        if (typeof p?.csv === 'string' && p.csv.length > 10_000_000) throw new Error('CSV too large (max 10 MB)');
+        const input: any[] = typeof p?.csv === 'string' && p.csv.trim() ? tableToControls(parseCsv(p.csv)) : Array.isArray(p?.rows) ? p.rows : [];
+        const rows: ControlText[] = input
             .map((r: any) => ({ ref: String(r?.ref ?? '').trim(), title: String(r?.title ?? '').trim(), text: String(r?.text ?? '').trim(), family: r?.family ? String(r.family).trim() : undefined }))
             .filter((r: ControlText) => r.ref && (r.text || r.title));
         if (!rows.length) throw new Error('rows required: [{ref, title, text, family?}]');
