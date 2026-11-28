@@ -1,13 +1,14 @@
 import { getSql } from '../../common/db';
-import { requireAdmin, requireAuth, UserError, type ActionHandler, type ActionContext } from '../types';
+import { requireAdmin, requireAuth, tenantOf, UserError, type ActionHandler, type ActionContext } from '../types';
 import { requireViewVersion } from '../access';
 import { createDraft, saveDraft, transition, listEvents, type Transition } from '../../common/lifecycle/workflow';
 import { diffClauses } from '../../common/lifecycle/diff';
 import { detectConflicts, listConflicts, resolveConflict } from '../../common/lifecycle/conflicts';
 import { markdownToProsemirror, prosemirrorToMarkdown } from '../../common/lifecycle/prosemirror';
 
-const actor = (ctx: ActionContext) => ({ userId: ctx.userId, isAdmin: ctx.isAdmin, email: ctx.email ?? null });
-const step = (t: Transition): ActionHandler => (p, ctx) => transition(getSql(), t, p, actor(ctx));
+const actor = (ctx: ActionContext) => ({ userId: ctx.userId, isAdmin: ctx.isAdmin, email: ctx.email ?? null, tenantId: tenantOf(ctx) });
+/** Role gates for each transition are enforced in workflow.transition (submit/reject are not admin-only). */
+const step = (t: Transition): ActionHandler => (p, ctx) => { requireAuth(ctx); return transition(getSql(), t, p, actor(ctx)); };
 
 const loadDiffClauses = async (versionId: string) => {
     const rows = await getSql()`

@@ -5,13 +5,15 @@
  * escalations and answer quality into a single posture score. All metric queries are sent in ONE
  * Neon HTTP round-trip (read-only transaction) when the driver supports it, else in parallel.
  *
- * Coverage semantics mirror coverage.ts (COVERAGE_SQL): a control is covered when a clause maps to it
- * directly or via a crosswalk (SCF <-> external, either direction); NIST enhancements (metadata.parent)
- * are excluded, matching summarizeCoverage's default. Department scope only counts mappings from
- * clauses whose policy_document.department matches.
+ * Coverage semantics mirror coverage.ts (COVERAGE_SQL): only approved mappings on in-force, unchanged clauses
+ * count (countingMapping). `covered`/`percent` = DIRECT policy coverage; crosswalk-only coverage is reported
+ * separately as `indicative` ('indicative — needs validation') and never feeds the score. Frameworks whose
+ * catalog is partial (catalog_complete=false) get percent=null and are excluded from the score.
+ * NIST enhancements (metadata.parent) are excluded. Department scope only counts mappings from clauses whose
+ * policy_document.department matches.
  *
  * ── Overall posture score (0-100) ────────────────────────────────────────────────────────────────
- *   coverage   C = 0.5 * SCF% + 0.5 * mean(external framework %)        (weight 0.40)
+ *   coverage   C = 0.5 * SCF% + 0.5 * mean(external complete-catalog framework direct %)   (weight 0.40)
  *   freshness  F = 100 * (published - overdueReview) / published          (weight 0.20)
  *   quality    Q = 100 * (0.5*avgConfidence + 0.3*supportedRatioAvg + 0.2*(1 - escalationRate))
  *                  over the last 30 days                                  (weight 0.20)
@@ -26,9 +28,14 @@ export type SnapshotTrigger = 'manual' | 'publish' | 'nightly';
 export const TRIGGERS: SnapshotTrigger[] = ['manual', 'publish', 'nightly'];
 export const scopeOf = (department?: string | null) => (department ? `dept:${department}` : 'org');
 
-export interface FrameworkScore { key: string; name: string; total: number; covered: number; percent: number; trend: number | null }
+import { countingMapping, staleMapping, INDICATIVE_LABEL, PARTIAL_CATALOG_NOTE } from './coverage';
+
+export interface FrameworkScore {
+    key: string; name: string; total: number; covered: number; percent: number | null; trend: number | null;
+    indicative?: number; catalogComplete?: boolean; needsRevalidation?: number; note?: string | null;
+}
 export interface ScoreInputs {
-    frameworks: { key: string; percent: number; total: number }[];
+    frameworks: { key: string; percent: number | null; total: number }[];
     policies: { published: number; overdueReview: number };
     answerQuality: { questions30d: number; avgConfidence: number | null; escalationRate: number | null; supportedRatioAvg: number | null };
     conflicts: { open: number; contradictions: number };
@@ -44,7 +51,7 @@ const numOrNull = (v: any) => (v == null || Number.isNaN(Number(v)) ? null : Num
 
 /** Pure score formula (see header). */
 export function computeScore(i: ScoreInputs): ScoreBreakdown {
-    const fws = i.frameworks.filter((f) => f.total > 0);
+    const fws = i.frameworks.filter((f) => f.total > 0 && f.percent != null) as { key: string; percent: number; total: number }[];
     const scf = fws.find((f) => f.key === 'scf');
     const ext = fws.filter((f) => f.key !== 'scf');
     const extMean = ext.length ? ext.reduce((s, f) => s + f.percent, 0) / ext.length : null;
@@ -80,17 +87,21 @@ export function computeScore(i: ScoreInputs): ScoreBreakdown {
 const MAPPED_CTE = `
 m AS (SELECT DISTINCT ccm.control_id FROM clause_control_map ccm
       JOIN clause cl ON cl.id = ccm.clause_id JOIN policy_document d ON d.id = cl.document_id
-      WHERE $1::text IS NULL OR d.department = $1),
-cov AS (SELECT control_id AS id FROM m
-        UNION SELECT x.ext_control_id FROM control_crosswalk x JOIN m ON m.control_id = x.scf_control_id
-        UNION SELECT x.scf_control_id FROM control_crosswalk x JOIN m ON m.control_id = x.ext_control_id)`;
+      WHERE ($1::text IS NULL OR d.department = $1) AND ${countingMapping('ccm')}),
+xw AS (SELECT x.ext_control_id AS id FROM control_crosswalk x JOIN m ON m.control_id = x.scf_control_id
+        UNION SELECT x.scf_control_id FROM control_crosswalk x JOIN m ON m.control_id = x.ext_control_id),
+cov AS (SELECT control_id AS id FROM m)`;
 
 export const FRAMEWORKS_SQL = `
-WITH ${MAPPED_CTE}
-SELECT f.key, f.name, count(c.id)::int AS total, count(cov.id)::int AS covered
+WITH ${MAPPED_CTE},
+stale AS (SELECT DISTINCT ccm.control_id AS id FROM clause_control_map ccm
+      JOIN clause cl ON cl.id = ccm.clause_id JOIN policy_document d ON d.id = cl.document_id
+      WHERE ($1::text IS NULL OR d.department = $1) AND ${staleMapping('ccm')})
+SELECT f.key, f.name, f.catalog_complete AS "catalogComplete", count(c.id)::int AS total, count(cov.id)::int AS covered,
+       count(xw.id) FILTER (WHERE cov.id IS NULL)::int AS indicative, count(stale.id)::int AS "needsRevalidation"
 FROM control_framework f JOIN control c ON c.framework_id = f.id AND (c.metadata->>'parent') IS NULL
-LEFT JOIN cov ON cov.id = c.id
-GROUP BY f.key, f.name HAVING count(c.id) > 0
+LEFT JOIN cov ON cov.id = c.id LEFT JOIN xw ON xw.id = c.id LEFT JOIN stale ON stale.id = c.id
+GROUP BY f.key, f.name, f.catalog_complete HAVING count(c.id) > 0
 ORDER BY (f.key = 'scf') DESC, f.name`;
 
 export const GAPS_SQL = `
@@ -126,7 +137,9 @@ SELECT (SELECT count(*)::int FROM d) AS documents,
        GREATEST((SELECT at FROM pubev), (SELECT max(effective_from)::timestamptz FROM pub)) AS "lastPublished",
        (SELECT count(DISTINCT cl.id)::int FROM clause cl JOIN d ON d.id = cl.document_id) AS "totalClauses",
        (SELECT count(DISTINCT ccm.clause_id)::int FROM clause_control_map ccm JOIN clause cl ON cl.id = ccm.clause_id
-         JOIN d ON d.id = cl.document_id) AS "clausesMapped"`;
+         JOIN d ON d.id = cl.document_id WHERE ${countingMapping('ccm')}) AS "clausesMapped",
+       (SELECT count(*)::int FROM clause_control_map ccm JOIN clause cl ON cl.id = ccm.clause_id
+         JOIN d ON d.id = cl.document_id WHERE ccm.status = 'proposed') AS "mappingsProposed"`;
 
 export const CONFLICTS_SQL = `
 SELECT count(*)::int AS open, count(*) FILTER (WHERE f.label = 'contradiction')::int AS contradictions
@@ -173,7 +186,23 @@ export interface Scorecard {
     escalations: { open: number; last30d: number; avgResolutionHours: number | null } | null;
     answerQuality: { questions30d: number; avgConfidence: number | null; escalationRate: number | null; supportedRatioAvg: number | null };
     topGaps: { ref: string; title: string; family: string; leverage: number; frameworks: string[] }[];
-    mappings: { clausesMapped: number; totalClauses: number };
+    mappings: { clausesMapped: number; totalClauses: number; proposed?: number };
+    indicativeLabel?: string;
+    warnings: { code: string; message: string }[];
+}
+
+export const SELF_APPROVAL_WARNING = { code: 'self_approval_enabled', message: 'Self-approval is allowed: separation of duties is weakened' };
+
+/** Governance-hygiene warnings (tenant-scoped settings). Never throws. */
+export async function scorecardWarnings(sql: Sql, tenantId = 'default'): Promise<{ code: string; message: string }[]> {
+    const out: { code: string; message: string }[] = [];
+    try {
+        const rows = rowsOf(await sql.query(
+            `SELECT value FROM review_setting WHERE key = 'allow_self_approval' AND tenant_id = $1`, [tenantId]));
+        const v = rows[0]?.value;
+        if (v === true || v === 'true') out.push(SELF_APPROVAL_WARNING);
+    } catch { /* setting table/column missing: no warning */ }
+    return out;
 }
 
 const iso = (v: any) => (v == null ? null : v instanceof Date ? v.toISOString() : String(v));
@@ -186,7 +215,7 @@ async function overdueSetting(sql: Sql): Promise<number> {
     } catch { return 365; }
 }
 
-export async function computeScorecard(sql: Sql, opts: { department?: string | null; includeEscalations?: boolean } = {}): Promise<Scorecard> {
+export async function computeScorecard(sql: Sql, opts: { department?: string | null; includeEscalations?: boolean; tenantId?: string } = {}): Promise<Scorecard> {
     const dept = opts.department?.trim() || null;
     const scope = scopeOf(dept);
     const p = [dept];
@@ -196,11 +225,19 @@ export async function computeScorecard(sql: Sql, opts: { department?: string | n
         [ESCALATIONS_SQL, p], [ANSWERS_SQL, p], [LAST_SNAPSHOT_SQL, [scope]],
     ]);
     const prev = last[0];
-    const prevPct = new Map<string, number>((Array.isArray(prev?.frameworks) ? prev.frameworks : []).map((f: any) => [f.key, Number(f.percent)]));
+    const prevPct = new Map<string, number>((Array.isArray(prev?.frameworks) ? prev.frameworks : [])
+        .filter((f: any) => f?.percent != null).map((f: any) => [f.key, Number(f.percent)]));
     const frameworks: FrameworkScore[] = fw.map((r) => {
         const total = num(r.total), covered = num(r.covered);
-        const percent = total ? r1((covered / total) * 100) : 0;
-        return { key: r.key, name: r.name, total, covered, percent, trend: prevPct.has(r.key) ? r1(percent - prevPct.get(r.key)!) : null };
+        const complete = r.catalogComplete == null ? true : !!r.catalogComplete;
+        const percent = !complete ? null : total ? r1((covered / total) * 100) : 0;
+        const prevP = prevPct.get(r.key);
+        return {
+            key: r.key, name: r.name, total, covered, percent,
+            trend: percent != null && prevP != null && Number.isFinite(prevP) ? r1(percent - prevP) : null,
+            indicative: num(r.indicative), catalogComplete: complete, needsRevalidation: num(r.needsRevalidation),
+            note: complete ? null : PARTIAL_CATALOG_NOTE,
+        };
     });
     const P = pol[0] ?? {};
     const policies = {
@@ -220,13 +257,16 @@ export async function computeScorecard(sql: Sql, opts: { department?: string | n
     };
     // Risk always counts open escalations even when details are hidden from the caller.
     const scoreBreakdown = computeScore({ frameworks, policies, answerQuality, conflicts, escalations: { open: num(E.open) } });
+    const warnings = await scorecardWarnings(sql, opts.tenantId || 'default');
     return {
         scope, department: dept, generatedAt: new Date().toISOString(),
         overallScore: scoreBreakdown.overall, scoreBreakdown,
         previous: prev ? { createdAt: iso(prev.created_at)!, overallScore: num(prev.overall_score) } : null,
         frameworks, policies, conflicts, escalations, answerQuality,
         topGaps: gaps.map((g) => ({ ref: g.ref, title: g.title, family: g.family, leverage: num(g.leverage), frameworks: g.frameworks ?? [] })),
-        mappings: { clausesMapped: num(P.clausesMapped), totalClauses: num(P.totalClauses) },
+        mappings: { clausesMapped: num(P.clausesMapped), totalClauses: num(P.totalClauses), proposed: num(P.mappingsProposed) },
+        indicativeLabel: INDICATIVE_LABEL,
+        warnings,
     };
 }
 
@@ -261,13 +301,14 @@ const line = (...vs: any[]) => vs.map(cell).join(',');
 /** One row per framework, then summary sections (section,metric,value). */
 export function scorecardToCsv(sc: Scorecard): string {
     const out = [
-        line('PolicyPal Compliance Scorecard'),
+        line('PolicyPal Policy Scorecard'),
         line('Scope', sc.department ? `Department: ${sc.department}` : 'Organization'),
         line('Generated', sc.generatedAt),
         line('Overall score', sc.overallScore),
+        ...(sc.warnings ?? []).map((w) => line('Warning', w.code, w.message)),
         '',
-        line('framework_key', 'framework', 'controls_total', 'controls_covered', 'coverage_percent', 'trend_vs_last_snapshot'),
-        ...sc.frameworks.map((f) => line(f.key, f.name, f.total, f.covered, f.percent, f.trend)),
+        line('framework_key', 'framework', 'controls_total', 'controls_direct_policy_coverage', 'direct_policy_coverage_percent', 'trend_vs_last_snapshot', 'indicative_via_crosswalk_needs_validation', 'needs_revalidation', 'note'),
+        ...sc.frameworks.map((f) => line(f.key, f.name, f.total, f.covered, f.percent, f.trend, f.indicative, f.needsRevalidation, f.note)),
         '',
         line('section', 'metric', 'value'),
     ];

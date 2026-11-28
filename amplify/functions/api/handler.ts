@@ -17,9 +17,10 @@ import { actions as reviews } from './actions/reviews';
 import { actions as settings } from './actions/settings';
 import { actions as authoring } from './actions/authoring';
 import { actions as templates } from './actions/templates';
+import { actions as audit } from './actions/audit';
 
 export const registry: Record<string, ActionHandler> = {
-    ...library, ...lifecycle, ...governance, ...escalations, ...rules, ...profile, ...controls, ...scorecard, ...reviews, ...settings, ...authoring, ...templates,
+    ...library, ...lifecycle, ...governance, ...escalations, ...rules, ...profile, ...controls, ...scorecard, ...reviews, ...settings, ...authoring, ...templates, ...audit,
 };
 
 const parse = (p: unknown): any => {

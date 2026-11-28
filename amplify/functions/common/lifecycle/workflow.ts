@@ -14,14 +14,22 @@ import {
 import {
     extractClauseMarkers, formatMarker, markdownToProsemirror, prosemirrorToMarkdown, stripClauseMarkers, type PMNode,
 } from './prosemirror';
+import { withTx } from '../db';
+import { recordVersionEvent, DEFAULT_TENANT } from '../audit';
+import { consumeOverride } from './overrides';
+import { UserError } from '../../api/types';
 
 type Sql = any;
 
-export interface Actor { userId: string; isAdmin: boolean; email?: string | null }
+export interface Actor { userId: string; isAdmin: boolean; email?: string | null; tenantId?: string | null }
 
 export type Transition = 'submit' | 'approve' | 'reject' | 'publish' | 'retire';
 export type Status = 'draft' | 'review' | 'approved' | 'published' | 'retired';
 
+/**
+ * `admin: true` = Admins only. submit / reject are role-gated in transition():
+ * submit: admin, the document owner or the draft's author; reject: admin or a reviewer of the active stage.
+ */
 export const TRANSITIONS: Record<Transition, { from: Status[]; to: Status; admin: boolean; event: string }> = {
     submit: { from: ['draft'], to: 'review', admin: false, event: 'submitted' },
     approve: { from: ['review'], to: 'approved', admin: true, event: 'approved' },
@@ -34,8 +42,8 @@ export const TRANSITIONS: Record<Transition, { from: Status[]; to: Status; admin
 export function assertTransition(action: Transition, status: Status, actor: Pick<Actor, 'isAdmin'>): Status {
     const t = TRANSITIONS[action];
     if (!t) throw new Error(`Unknown transition ${action}`);
-    if (t.admin && !actor.isAdmin) throw new Error(`Forbidden: ${action} requires admin`);
-    if (!t.from.includes(status)) throw new Error(`Invalid transition: cannot ${action} a ${status} version`);
+    if (t.admin && !actor.isAdmin) throw new UserError(`Forbidden: ${action} requires admin`);
+    if (!t.from.includes(status)) throw new UserError(`Invalid transition: cannot ${action} a ${status} version`);
     return t.to;
 }
 
@@ -44,16 +52,47 @@ export const todayISO = (d = new Date()) =>
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-const logEvent = (sql: Sql, versionId: string, event: string, actor: string | null, comment?: string | null) =>
-    sql`INSERT INTO version_event (policy_version_id, event, actor, comment) VALUES (${versionId}, ${event}, ${actor}, ${comment ?? null})`;
+const idsOf = (a: Pick<Actor, 'userId' | 'email'>) => [a.userId, ...(a.email ? [a.email] : [])].filter(Boolean).map((x) => x.toLowerCase());
+/** Is `who` (a stored user id or email) the actor? */
+export const isActor = (who: string | null | undefined, a: Pick<Actor, 'userId' | 'email'>) => !!who && idsOf(a).includes(who.toLowerCase());
 
-async function getVersion(sql: Sql, versionId: string) {
+/** Pure: who may submit a draft (admin, document owner, or the draft's author). */
+export function canSubmit(v: { created_by?: string | null; owner_id?: string | null }, a: Actor): boolean {
+    return a.isAdmin || isActor(v.owner_id, a) || isActor(v.created_by, a);
+}
+
+/**
+ * Pure separation-of-duties check: the author or submitter of a version may not approve it
+ * or decide its review tasks, unless the tenant explicitly allows self-approval (setting
+ * allow_self_approval, default false; flagged on the scorecard when on).
+ */
+export function assertSeparationOfDuties(v: { created_by?: string | null; submitted_by?: string | null }, a: Actor, allowSelfApproval = false) {
+    if (allowSelfApproval) return { selfApproval: isActor(v.created_by, a) || isActor(v.submitted_by, a) };
+    if (isActor(v.created_by, a)) throw new UserError('Forbidden: separation of duties - the author of a version cannot approve it or decide its review');
+    if (isActor(v.submitted_by, a)) throw new UserError('Forbidden: separation of duties - the submitter of a version cannot approve it or decide its review');
+    return { selfApproval: false };
+}
+
+/** Pure: effectiveFrom must be a date and not in the past (unless a backdate override applies). */
+export function assertEffectiveDate(effectiveFrom: string, today = todayISO(), backdateAllowed = false) {
+    if (!ISO_DATE.test(effectiveFrom)) throw new UserError('effectiveFrom must be YYYY-MM-DD');
+    if (effectiveFrom < today && !backdateAllowed)
+        throw new UserError(`Forbidden: effectiveFrom ${effectiveFrom} is in the past; backdating requires a backdate override approved by a second admin`);
+}
+
+const logEvent = (sql: Sql, versionId: string, event: string, actor: string | null, comment?: string | null, tenantId?: string | null) =>
+    recordVersionEvent(sql, { versionId, event, actor, comment, tenantId });
+
+async function getVersion(sql: Sql, versionId: string, tenantId?: string | null) {
     const rows = await sql`
-        SELECT pv.*, d.frbr_work_uri FROM policy_version pv JOIN policy_document d ON d.id = pv.document_id
-        WHERE pv.id = ${versionId}`;
-    if (!rows.length) throw new Error('Version not found');
+        SELECT pv.*, d.frbr_work_uri, d.owner_id FROM policy_version pv JOIN policy_document d ON d.id = pv.document_id
+        WHERE pv.id = ${versionId} AND d.tenant_id = ${tenantId || DEFAULT_TENANT}`;
+    if (!rows.length) throw new UserError('Version not found');
     return rows[0];
 }
+
+const allowSelfApproval = async (sql: Sql, tenantId?: string | null) =>
+    (await loadSetting(sql, 'allow_self_approval', false, tenantId)) === true;
 
 /** Markdown (with clause markers) rebuilt from clause_version rows; used when a version has no editor JSON. */
 export async function versionMarkdown(sql: Sql, versionId: string): Promise<string> {
@@ -100,9 +139,9 @@ export function clausesToMarkdown(rows: ClauseRow[]): string {
 }
 
 export async function createDraft(sql: Sql, p: { documentId: string; fromVersionId?: string; versionLabel: string }, actor: Actor) {
-    if (!p.documentId || !p.versionLabel) throw new Error('documentId and versionLabel required');
-    const docs = await sql`SELECT id, frbr_work_uri FROM policy_document WHERE id = ${p.documentId}`;
-    if (!docs.length) throw new Error('Document not found');
+    if (!p.documentId || !p.versionLabel) throw new UserError('documentId and versionLabel required');
+    const docs = await sql`SELECT id, frbr_work_uri FROM policy_document WHERE id = ${p.documentId} AND tenant_id = ${actor.tenantId || DEFAULT_TENANT}`;
+    if (!docs.length) throw new UserError('Document not found');
     const src = p.fromVersionId
         ? (await sql`SELECT * FROM policy_version WHERE id = ${p.fromVersionId} AND document_id = ${p.documentId}`)[0]
         : (await sql`SELECT * FROM policy_version WHERE document_id = ${p.documentId}
@@ -130,7 +169,7 @@ export async function createDraft(sql: Sql, p: { documentId: string; fromVersion
             await sql`UPDATE policy_version SET content_prosemirror = ${JSON.stringify(pm)}::jsonb WHERE id = ${v.id}`;
         }
     }
-    await logEvent(sql, v.id, 'created', actor.userId, src ? `from ${src.version_label}` : null);
+    await logEvent(sql, v.id, 'created', actor.userId, src ? `from ${src.version_label}` : null, actor.tenantId);
     return { versionId: v.id as string };
 }
 
@@ -175,8 +214,8 @@ export function applyMarkerEids<T extends { eid: string; heading?: string | null
 }
 
 export async function saveDraft(sql: Sql, p: { versionId: string; prosemirror?: PMNode; markdown?: string }, actor: Actor) {
-    const v = await getVersion(sql, p.versionId);
-    if (v.status !== 'draft') throw new Error(`Only draft versions can be edited (status: ${v.status})`);
+    const v = await getVersion(sql, p.versionId, actor.tenantId);
+    if (v.status !== 'draft') throw new UserError(`Only draft versions can be edited (status: ${v.status})`);
     const markdown = p.markdown ?? (p.prosemirror ? prosemirrorToMarkdown(p.prosemirror) : null);
     if (!markdown) throw new Error('markdown or prosemirror required');
     const prosemirror = p.prosemirror ?? markdownToProsemirror(markdown);
@@ -197,7 +236,7 @@ export async function saveDraft(sql: Sql, p: { versionId: string; prosemirror?: 
     await sql`UPDATE policy_version SET content_prosemirror = ${JSON.stringify(prosemirror)}::jsonb,
               content_mdast = ${JSON.stringify(parseMarkdown(clean))}::jsonb,
               source_hash = ${createHash('sha256').update(markdown).digest('hex')} WHERE id = ${v.id}`;
-    await logEvent(sql, v.id, 'saved', actor.userId, `${clauses.length} clauses`);
+    await logEvent(sql, v.id, 'saved', actor.userId, `${clauses.length} clauses`, actor.tenantId);
     return { clauseCount: clauses.length };
 }
 
@@ -229,98 +268,173 @@ export async function fillEmbeddings(sql: Sql, versionId: string, embed = genera
 
 export interface TransitionInput {
     versionId: string; comment?: string; effectiveFrom?: string;
-    /** submit: admin-only custom chain stages (requires overrideReason). */
+    /** submit: custom chain stages; requires an approved `chain_override` override (its params.stages win). */
     chainOverride?: unknown; overrideReason?: string;
-    /** approve: admin override reason to approve while a staged review is still open. */
+    /** Deprecated: single-admin override text. Rejected; use a second-admin override request. */
     override?: string;
-    /** submit: admin-only waiver of the mandatory AI-draft stages (requires overrideReason; logged). */
+    /** submit: waive the mandatory AI-draft stages; requires an approved `waive_ai_stages` override. */
     waiveAiStages?: boolean;
+    /** Approved override_request ids to consume (approve_over_chain, chain_override, waive_ai_stages, backdate). */
+    overrideIds?: string[]; overrideId?: string;
+}
+
+const overrideIdsOf = (p: { overrideIds?: string[]; overrideId?: string }) =>
+    [...(Array.isArray(p.overrideIds) ? p.overrideIds : []), ...(p.overrideId ? [p.overrideId] : [])].filter((x) => typeof x === 'string' && x);
+
+/** Is the actor an assignee (or admin fallback) of an open task in the active stage? */
+async function isActiveReviewer(sql: Sql, requestId: string, stage: number, actor: Actor) {
+    const tasks = await sql`SELECT assignees FROM review_task WHERE request_id = ${requestId} AND stage = ${stage} AND status = 'open'`;
+    return tasks.some((t: any) => canDecide(t.assignees ?? [], { userId: actor.userId, email: actor.email, isAdmin: false }) === 'assignee');
 }
 
 export async function transition(
     sql: Sql, action: Transition, p: TransitionInput, actor: Actor,
     opts: { embed?: (t: string) => Promise<number[]> } = {},
 ) {
-    const v = await getVersion(sql, p.versionId);
+    const tenant = actor.tenantId || DEFAULT_TENANT;
+    if (action === 'publish') {
+        // Fill embeddings (Bedrock calls) before opening the transaction; publish() re-checks.
+        const v0 = await getVersion(sql, p.versionId, tenant);
+        if (v0.status === 'approved' && actor.isAdmin) await fillEmbeddings(sql, v0.id, opts.embed).catch(() => undefined);
+    }
+    const out = await withTx(sql, (tx) => transitionTx(tx, action, p, actor, tenant, opts));
+    if (action === 'publish') await takeSnapshot(sql as any, 'publish', tenant).catch((e: unknown) => console.error('scorecard snapshot failed', e));
+    return out;
+}
+
+async function transitionTx(
+    sql: Sql, action: Transition, p: TransitionInput, actor: Actor, tenant: string,
+    opts: { embed?: (t: string) => Promise<number[]> },
+) {
+    const v = await getVersion(sql, p.versionId, tenant);
+    if (sql.inTransaction) await sql`SELECT 1 FROM policy_version WHERE id = ${v.id} FOR UPDATE`;
     const to = assertTransition(action, v.status, actor);
+    const oids = overrideIdsOf(p);
     let comment = p.comment ?? null;
     let reviewRequestId: string | undefined;
+    const data: Record<string, unknown> = {};
 
     if (action === 'submit') {
+        if (!canSubmit(v, actor)) throw new UserError('Forbidden: only an admin, the document owner or the draft author can submit');
         const n = (await sql`SELECT count(*)::int n FROM clause_version WHERE policy_version_id = ${v.id}`)[0].n;
-        if (!n) throw new Error('Cannot submit an empty version');
-        if (p.effectiveFrom && !ISO_DATE.test(p.effectiveFrom)) throw new Error('effectiveFrom must be YYYY-MM-DD');
+        if (!n) throw new UserError('Cannot submit an empty version');
+        if (p.effectiveFrom) assertEffectiveDate(p.effectiveFrom);
+        let chainOverride: unknown;
+        let overrideReason: string | undefined;
+        if (p.chainOverride !== undefined && p.chainOverride !== null) {
+            const o = await consumeOverride(sql, { ids: oids, kind: 'chain_override', versionId: v.id, documentId: v.document_id }, actor);
+            chainOverride = o.params?.stages ?? p.chainOverride;
+            overrideReason = `${o.reason} (requested by ${o.requested_by}, approved by ${o.decided_by})`;
+            data.chainOverride = o.id;
+        }
+        if (p.waiveAiStages) {
+            const o = await consumeOverride(sql, { ids: oids, kind: 'waive_ai_stages', versionId: v.id, documentId: v.document_id }, actor);
+            overrideReason = overrideReason ?? `${o.reason} (requested by ${o.requested_by}, approved by ${o.decided_by})`;
+            data.waiveAiStages = o.id;
+        }
         await sql`UPDATE policy_version SET status = 'review', submitted_by = ${actor.userId}, submitted_at = now() WHERE id = ${v.id}`;
         try {
             const rr = await createReviewRequest(sql, v.id, actor.userId, {
-                chainOverride: p.chainOverride, overrideReason: p.overrideReason, effectiveFrom: p.effectiveFrom, isAdmin: actor.isAdmin,
-                waiveAiStages: p.waiveAiStages,
+                chainOverride, overrideReason, effectiveFrom: p.effectiveFrom, isAdmin: actor.isAdmin,
+                waiveAiStages: !!p.waiveAiStages, overrideApproved: true, tenantId: tenant,
             });
             reviewRequestId = rr.id;
-            comment = `${comment ? comment + ' ' : ''}[${rr.tier}; ${rr.chain.length} stage(s)${p.chainOverride ? `; chain override: ${p.overrideReason}` : ''}]`;
+            comment = `${comment ? comment + ' ' : ''}[${rr.tier}; ${rr.chain.length} stage(s)${chainOverride ? `; chain override: ${overrideReason}` : ''}]`;
         } catch (e) {
-            await sql`UPDATE policy_version SET status = 'draft', submitted_by = NULL, submitted_at = NULL WHERE id = ${v.id}`;
+            if (!sql.inTransaction) await sql`UPDATE policy_version SET status = 'draft', submitted_by = NULL, submitted_at = NULL WHERE id = ${v.id}`;
             throw e;
         }
     } else if (action === 'approve') {
+        const sod = assertSeparationOfDuties(v, actor, await allowSelfApproval(sql, tenant));
+        if (p.override?.trim() && !oids.length) throw new UserError('Forbidden: approving over an open review requires an override approved by a second admin (overrides.request kind approve_over_chain; pass overrideId)');
         const rr = await getActiveRequest(sql, v.id);
         if (rr) {
-            if (!p.override?.trim()) {
+            if (!oids.length) {
                 const chain = rr.chain as ChainStage[];
-                throw new Error(`Review in progress (stage ${rr.current_stage + 1} of ${chain.length}: ${chain[rr.current_stage]?.name}); approval happens after the final stage, or provide an override reason`);
+                throw new UserError(`Review in progress (stage ${rr.current_stage + 1} of ${chain.length}: ${chain[rr.current_stage]?.name}); approval happens after the final stage, or with an approve_over_chain override approved by a second admin`);
             }
+            const o = await consumeOverride(sql, { ids: oids, kind: 'approve_over_chain', versionId: v.id, requestId: rr.id }, actor);
             await supersedeOpen(sql, rr.id);
-            await sql`UPDATE review_request SET status = 'overridden', closed_at = now(), override_reason = ${p.override.trim()} WHERE id = ${rr.id}`;
-            comment = `[override] ${p.override.trim()}${comment ? ' — ' + comment : ''}`;
+            await sql`UPDATE review_request SET status = 'overridden', closed_at = now(), override_reason = ${o.reason} WHERE id = ${rr.id}`;
+            comment = `[override ${o.id.slice(0, 8)}: requested by ${o.requested_by}, approved by ${o.decided_by}] ${o.reason}${comment ? ' — ' + comment : ''}`;
+            data.override = o.id;
         }
-        if (v.submitted_by && v.submitted_by === actor.userId) {
-            // Separation of duties: allowed (single-admin orgs) but recorded.
-            comment = `[self-approval] ${comment ?? ''}`.trim();
-        }
+        if (sod.selfApproval) { comment = `[self-approval: allowed by setting] ${comment ?? ''}`.trim(); data.selfApproval = true; }
         const hash = await contentHash(sql, v.id);
         await sql`UPDATE policy_version SET status = 'approved', approved_by = ${actor.userId}, approved_at = now(),
                   approval_hash = ${hash} WHERE id = ${v.id}`;
+        data.approvalHash = hash;
     } else if (action === 'reject') {
         const rr = await getActiveRequest(sql, v.id);
+        const allowed = actor.isAdmin || (rr ? await isActiveReviewer(sql, rr.id, rr.current_stage, actor) : false);
+        if (!allowed) throw new UserError('Forbidden: only an admin or a reviewer of the active stage can reject');
         if (rr) {
             await supersedeOpen(sql, rr.id);
             await sql`UPDATE review_request SET status = 'cancelled', closed_at = now() WHERE id = ${rr.id}`;
         }
         await sql`UPDATE policy_version SET status = 'draft', approved_by = NULL, approved_at = NULL, approval_hash = NULL WHERE id = ${v.id}`;
     } else if (action === 'publish') {
-        await publish(sql, v, p.effectiveFrom ?? todayISO(), opts.embed);
-        await takeSnapshot(sql as any, 'publish').catch((e) => console.error('scorecard snapshot failed', e));
+        const eff = p.effectiveFrom ?? todayISO();
+        let backdate = false;
+        if (ISO_DATE.test(eff) && eff < todayISO()) {
+            const o = await consumeOverride(sql, { ids: oids, kind: 'backdate', versionId: v.id }, actor);
+            if (o.params?.effectiveFrom && o.params.effectiveFrom !== eff) throw new UserError(`Backdate override is for ${o.params.effectiveFrom}, not ${eff}`);
+            backdate = true;
+            comment = `[backdated to ${eff}: override ${o.id.slice(0, 8)} approved by ${o.decided_by}] ${comment ?? ''}`.trim();
+            data.backdate = o.id;
+        }
+        assertEffectiveDate(eff, todayISO(), backdate);
+        await publish(sql, v, eff, opts.embed);
+        data.effectiveFrom = eff;
     } else if (action === 'retire') {
         const end = p.effectiveFrom ?? todayISO();
+        if (!ISO_DATE.test(end)) throw new UserError('effectiveFrom must be YYYY-MM-DD');
         await sql`UPDATE policy_version SET status = 'retired', effective_to = coalesce(effective_to, ${end}::date) WHERE id = ${v.id}`;
         await sql`UPDATE clause_version SET effective_to = ${end}::date
                   WHERE policy_version_id = ${v.id} AND (effective_to IS NULL OR effective_to > ${end}::date)`;
     }
-    await logEvent(sql, v.id, TRANSITIONS[action].event, actor.userId, comment);
+    await recordVersionEvent(sql, { versionId: v.id, event: TRANSITIONS[action].event, actor: actor.userId, comment, tenantId: tenant, data });
     return reviewRequestId ? { status: to, reviewRequestId } : { status: to };
 }
 
 /**
  * Record a reviewer decision on a task of the current stage and advance the chain.
  * - approve: when the stage meets its quorum, the next stage is activated; after the
- *   final stage the version is approved (approval_hash) and, if auto_publish, published
- *   on the request's effective date (scorecard snapshot taken).
+ *   final stage the version is approved (approval_hash) and, if auto_publish (default
+ *   off), published on the request's effective date (scorecard snapshot taken).
  * - changes / reject: the review goes back ONE stage; from stage 1 back to draft.
+ * The version's author and submitter can never decide (unless allow_self_approval).
+ * Runs in one transaction.
  */
 export async function decideReview(
     sql: Sql, p: { taskId: string; decision: Decision; comment?: string; clauseId?: string | null }, actor: Actor,
     opts: { embed?: (t: string) => Promise<number[]>; autoPublish?: boolean } = {},
 ) {
-    if (!['approve', 'changes', 'reject'].includes(p.decision)) throw new Error('decision must be approve, changes or reject');
+    const tenant = actor.tenantId || DEFAULT_TENANT;
+    const out = await withTx(sql, (tx) => decideReviewTx(tx, p, actor, tenant, opts));
+    if (out.status === 'published') await takeSnapshot(sql as any, 'publish', tenant).catch((e: unknown) => console.error('scorecard snapshot failed', e));
+    return out;
+}
+
+async function decideReviewTx(
+    sql: Sql, p: { taskId: string; decision: Decision; comment?: string; clauseId?: string | null }, actor: Actor, tenant: string,
+    opts: { embed?: (t: string) => Promise<number[]>; autoPublish?: boolean },
+): Promise<{ outcome: string; stage: number; status: string; publishError?: string }> {
+    if (!['approve', 'changes', 'reject'].includes(p.decision)) throw new UserError('decision must be approve, changes or reject');
     const [t] = await sql`SELECT t.*, rr.status AS request_status, rr.current_stage, rr.chain, rr.version_id, rr.effective_from::text AS req_effective_from,
-                                 rr.kind AS request_kind
-                          FROM review_task t JOIN review_request rr ON rr.id = t.request_id WHERE t.id = ${p.taskId}`;
-    if (!t) throw new Error('Review task not found');
-    if (t.request_status !== 'open') throw new Error('Review request is closed');
-    if (t.status !== 'open' || t.stage !== t.current_stage) throw new Error('This review task is no longer open');
-    if (p.decision !== 'approve' && !p.comment?.trim()) throw new Error('A comment is required to request changes or reject');
+                                 rr.kind AS request_kind, pv.created_by AS version_created_by, pv.submitted_by AS version_submitted_by
+                          FROM review_task t JOIN review_request rr ON rr.id = t.request_id
+                          JOIN policy_version pv ON pv.id = rr.version_id JOIN policy_document d ON d.id = pv.document_id
+                          WHERE t.id = ${p.taskId} AND d.tenant_id = ${tenant}`;
+    if (!t) throw new UserError('Review task not found');
+    if (sql.inTransaction) await sql`SELECT 1 FROM review_request WHERE id = ${t.request_id} FOR UPDATE`;
+    if (t.request_status !== 'open') throw new UserError('Review request is closed');
+    if (t.status !== 'open' || t.stage !== t.current_stage) throw new UserError('This review task is no longer open');
+    if (p.decision !== 'approve' && !p.comment?.trim()) throw new UserError('A comment is required to request changes or reject');
     const how = canDecide(t.assignees ?? [], { userId: actor.userId, email: actor.email, isAdmin: actor.isAdmin });
-    if (!how) throw new Error('Forbidden: you are not a reviewer for this stage');
+    if (!how) throw new UserError('Forbidden: you are not a reviewer for this stage');
+    // Refresh reviews re-confirm published text; the original author is still not allowed to self-confirm.
+    const sod = assertSeparationOfDuties({ created_by: t.version_created_by, submitted_by: t.version_submitted_by }, actor, await allowSelfApproval(sql, tenant));
 
     const chain = t.chain as ChainStage[];
     const stage = chain[t.stage];
@@ -334,8 +448,11 @@ export async function decideReview(
         await sql`INSERT INTO review_comment (request_id, task_id, clause_id, author, body)
                   VALUES (${t.request_id}, ${t.id}, ${p.clauseId || null}, ${actor.userId}, ${comment})`;
     }
-    const tag = `[${stage?.name ?? `stage ${t.stage + 1}`} / ${t.label}${how === 'admin' && (t.assignees ?? []).length ? ' / admin-override' : ''}]`;
-    await logEvent(sql, t.version_id, `review_${p.decision}`, actor.userId, `${tag} ${comment ?? ''} #${hash.slice(0, 12)}`.trim());
+    const tag = `[${stage?.name ?? `stage ${t.stage + 1}`} / ${t.label}${how === 'admin' && (t.assignees ?? []).length ? ' / admin-override' : ''}${sod.selfApproval ? ' / self-approval' : ''}]`;
+    const log = (event: string, c: string | null, data?: Record<string, unknown>) =>
+        recordVersionEvent(sql, { versionId: t.version_id, event, actor: actor.userId, comment: c, tenantId: tenant, data });
+    await log(`review_${p.decision}`, `${tag} ${comment ?? ''} #${hash.slice(0, 12)}`.trim(),
+        { taskId: t.id, requestId: t.request_id, stage: t.stage, decision: p.decision, decisionHash: hash, contentHash: content, how });
 
     const statuses = (await sql`SELECT status FROM review_task WHERE request_id = ${t.request_id} AND stage = ${t.stage}`).map((r: any) => r.status);
     const outcome = evaluateStage(statuses, stage?.quorum ?? 'all');
@@ -347,15 +464,15 @@ export async function decideReview(
             await sql`UPDATE review_request SET status = 'returned', closed_at = now() WHERE id = ${t.request_id}`;
             if (t.request_kind === 'refresh') {
                 // Published text stays in force; the owner drafts a new version using the suggestions.
-                await logEvent(sql, t.version_id, 'refresh_changes_requested', actor.userId, `${tag} ${comment ?? ''}`.trim());
+                await log('refresh_changes_requested', `${tag} ${comment ?? ''}`.trim());
                 return { outcome: 'refresh_returned', stage: -1, status: 'published' };
             }
             await sql`UPDATE policy_version SET status = 'draft', approved_by = NULL, approved_at = NULL, approval_hash = NULL WHERE id = ${t.version_id}`;
-            await logEvent(sql, t.version_id, 'rejected', actor.userId, `${tag} returned to author: ${comment ?? ''}`.trim());
+            await log('rejected', `${tag} returned to author: ${comment ?? ''}`.trim());
             return { outcome: 'returned_to_draft', stage: -1, status: 'draft' };
         }
         await activateStage(sql, t.request_id, chain, back);
-        await logEvent(sql, t.version_id, 'review_returned', actor.userId, `${tag} back to stage ${back + 1} (${chain[back].name})`);
+        await log('review_returned', `${tag} back to stage ${back + 1} (${chain[back].name})`);
         return { outcome: 'returned', stage: back, status: 'review' };
     }
     if (outcome === 'pending') return { outcome: 'pending', stage: t.stage, status: 'review' };
@@ -363,39 +480,50 @@ export async function decideReview(
     await supersedeOpen(sql, t.request_id, t.stage); // quorum 'any' — close remaining slots
     if (t.stage + 1 < chain.length) {
         await activateStage(sql, t.request_id, chain, t.stage + 1);
-        await logEvent(sql, t.version_id, 'review_advanced', actor.userId, `stage ${t.stage + 2} (${chain[t.stage + 1].name})`);
+        await log('review_advanced', `stage ${t.stage + 2} (${chain[t.stage + 1].name})`);
         return { outcome: 'advanced', stage: t.stage + 1, status: 'review' };
     }
 
     if (t.request_kind === 'refresh') {
         await sql`UPDATE review_request SET status = 'approved', closed_at = now() WHERE id = ${t.request_id}`;
-        await logEvent(sql, t.version_id, 'reviewed', actor.userId, '[tone refresh review complete; text confirmed]');
+        await log('reviewed', '[tone refresh review complete; text confirmed]');
         return { outcome: 'refresh_confirmed', stage: t.stage, status: 'published' };
     }
 
-    // Final stage complete: approve, then publish on the effective date.
+    // Final stage complete: approve, then (optionally) publish on the effective date.
     await sql`UPDATE policy_version SET status = 'approved', approved_by = ${actor.userId}, approved_at = now(), approval_hash = ${content} WHERE id = ${t.version_id}`;
     await sql`UPDATE review_request SET status = 'approved', closed_at = now() WHERE id = ${t.request_id}`;
-    await logEvent(sql, t.version_id, 'approved', actor.userId, `[review chain complete: ${chain.length} stage(s)] #${content.slice(0, 12)}`);
+    await log('approved', `[review chain complete: ${chain.length} stage(s)] #${content.slice(0, 12)}`, { approvalHash: content });
 
-    const autoPublish = opts.autoPublish ?? (await loadSetting(sql, 'auto_publish', true)) !== false;
+    const autoPublish = opts.autoPublish ?? (await loadSetting(sql, 'auto_publish', false, tenant)) === true;
     if (!autoPublish) return { outcome: 'approved', stage: t.stage, status: 'approved' };
+    // Never backdate: if the requested date has passed while in review, publish effective today.
+    const today = todayISO();
+    const eff = t.req_effective_from && t.req_effective_from > today ? t.req_effective_from : today;
+    const note = t.req_effective_from && t.req_effective_from < today ? ` (requested ${t.req_effective_from} had passed)` : '';
     try {
-        const v = await getVersion(sql, t.version_id);
-        await publish(sql, v, t.req_effective_from ?? todayISO(), opts.embed);
-        await takeSnapshot(sql as any, 'publish').catch((e) => console.error('scorecard snapshot failed', e));
-        await logEvent(sql, t.version_id, 'published', actor.userId, '[auto-publish after review]');
+        const v = await getVersion(sql, t.version_id, tenant);
+        if (sql.inTransaction) await sql`SAVEPOINT auto_publish`;
+        try {
+            await publish(sql, v, eff, opts.embed);
+        } catch (e) {
+            if (sql.inTransaction) await sql`ROLLBACK TO SAVEPOINT auto_publish`;
+            throw e;
+        }
+        await log('published', `[auto-publish after review, effective ${eff}${note}]`, { effectiveFrom: eff });
         return { outcome: 'published', stage: t.stage, status: 'published' };
     } catch (e: any) {
-        await logEvent(sql, t.version_id, 'publish_failed', actor.userId, e?.message ?? String(e));
+        await log('publish_failed', e?.message ?? String(e));
         return { outcome: 'approved', stage: t.stage, status: 'approved', publishError: e?.message ?? String(e) };
     }
 }
 
 async function publish(sql: Sql, v: any, effectiveFrom: string, embed?: (t: string) => Promise<number[]>) {
-    if (!ISO_DATE.test(effectiveFrom)) throw new Error('effectiveFrom must be YYYY-MM-DD');
+    if (!ISO_DATE.test(effectiveFrom)) throw new UserError('effectiveFrom must be YYYY-MM-DD');
     const hash = await contentHash(sql, v.id);
-    if (v.approval_hash && v.approval_hash !== hash) throw new Error('Content changed since approval; re-submit for review');
+    // Fail closed: a version can only be published against a recorded approval of this exact content.
+    if (!v.approval_hash) throw new UserError('Version has no approval record; re-submit for review');
+    if (v.approval_hash !== hash) throw new UserError('Content changed since approval; re-submit for review');
 
     const prior = (await sql`
         SELECT id, effective_from::text AS effective_from FROM policy_version

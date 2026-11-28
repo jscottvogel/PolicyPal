@@ -3,25 +3,26 @@ import { mutate } from '../../lib/api';
 import { useApi, PageHeader, AsyncView, Chip, Modal, fmtDate } from '../ui';
 import { ReviewDetail, TierChip, ChainProgress } from './ReviewParts';
 import { ChainEditor } from '../Settings/ChainEditor';
+import { OverrideRequestBox, OverridesQueue } from '../Overrides/OverridePanel';
 
 const toTemplate = (chain = []) => chain.map((s) => ({ name: s.name, kind: s.kind, quorum: s.quorum, ...(s.kind === 'roles' ? { roles: s.slots.map((x) => x.slot.replace(/^role:/, '')) } : {}) }));
 
 function OverrideModal({ request, onClose, onDone }) {
   const [stages, setStages] = useState(() => toTemplate(request?.chain));
-  const [reason, setReason] = useState('');
+  const [overrideId, setOverrideId] = useState(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const save = async () => {
     setBusy(true); setErr('');
-    try { await mutate('reviews.overrideChain', { requestId: request.id, stages, reason }); onDone(); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    try { await mutate('reviews.overrideChain', { requestId: request.id, stages, overrideId }); onDone(); } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   return (
     <Modal open={!!request} onClose={onClose} title="Override approval chain" id="override-modal">
-      <p className="small muted">Replaces the chain for this review and restarts it at stage 1. Recorded in the audit trail.</p>
+      <p className="small muted">Replaces the chain for this review and restarts it at stage 1. The stages below are fixed when you request approval.</p>
       {err && <div className="banner banner-red">{err}</div>}
       <ChainEditor value={stages} onChange={setStages} idPrefix="ovr" />
-      <label className="field" style={{ marginTop: 12 }}><span>Reason (required)</span><input id="ovr-reason" value={reason} onChange={(e) => setReason(e.target.value)} /></label>
-      <div className="row-end"><button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button><button type="button" id="ovr-save" className="btn btn-primary" disabled={busy || !reason.trim() || !stages.length} onClick={save}>Override chain</button></div>
+      {request && <OverrideRequestBox kind="chain_override" target={{ requestId: request.id }} params={{ stages }} idPrefix="ovr-chain" onApproved={setOverrideId} />}
+      <div className="row-end"><button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button><button type="button" id="ovr-save" className="btn btn-primary" disabled={busy || !overrideId || !stages.length} onClick={save}>Apply approved override</button></div>
     </Modal>
   );
 }
@@ -55,6 +56,7 @@ export default function ReviewsAdmin() {
           ))}
         </div>
       </PageHeader>
+      <OverridesQueue />
       <AsyncView state={list} emptyIcon="🗂" emptyTitle="No reviews" empty="Submitted drafts will appear here.">
         {(rows) => (
           <div className="review-list">

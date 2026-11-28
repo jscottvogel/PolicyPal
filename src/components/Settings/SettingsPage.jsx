@@ -140,19 +140,28 @@ function ChainsTab({ data, reload }) {
 function RoutingTab({ data, reload }) {
   const [threshold, setThreshold] = useState(Number(data.settings.critical_area_threshold ?? 4));
   const [auto, setAuto] = useState(data.settings.auto_publish !== false);
+  const [selfOk, setSelfOk] = useState(data.settings.allow_self_approval === true);
+  const [selfReason, setSelfReason] = useState('');
+  const selfChanged = selfOk !== (data.settings.allow_self_approval === true);
   const { busy, msg, run } = useAction();
   const save = () => run(async () => {
     await mutate('settings.set', { key: 'critical_area_threshold', value: threshold });
     await mutate('settings.set', { key: 'auto_publish', value: auto });
+    if (selfChanged) await mutate('settings.set', { key: 'allow_self_approval', value: selfOk, reason: selfReason });
   }, 'Routing settings saved.').then(reload);
   return (
     <div className="panel glass narrow-page">
       <h2 className="panel-title">Sensitivity & publishing</h2>
       <Msg msg={msg} />
-      <p className="small muted">Sensitivity is derived by the system from the areas a policy touches. Admins can override it per policy (with a reason) from the Policies workspace.</p>
+      <p className="small muted">Sensitivity is derived by the system from the areas a policy touches. Admins can raise it per policy (with a reason) from the Policies workspace; lowering it needs a second admin.</p>
       <label className="field"><span>Areas touched for Critical</span><input id="routing-threshold" type="number" min={2} max={10} value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} /></label>
       <label className="check"><input id="routing-autopublish" type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> Auto-publish when the final stage approves (on the requested effective date)</label>
-      <div className="row-end"><button type="button" id="routing-save" className="btn btn-primary" disabled={busy} onClick={save}>Save</button></div>
+      <h2 className="panel-title" style={{ marginTop: 16 }}>Separation of duties</h2>
+      <p className="small muted">By default the author or submitter of a version can never approve it or decide its review tasks, and overrides need a second admin.</p>
+      <label className="check"><input id="routing-self-approval" type="checkbox" checked={selfOk} onChange={(e) => setSelfOk(e.target.checked)} /> Allow self-approval (not recommended — flagged on the scorecard)</label>
+      {selfOk && <div className="banner banner-amber">⚠ Self-approval weakens separation of duties. Every self-approval is tagged in the audit trail.</div>}
+      {selfChanged && selfOk && <label className="field"><span>Reason (required, audited)</span><input id="routing-self-reason" value={selfReason} onChange={(e) => setSelfReason(e.target.value)} /></label>}
+      <div className="row-end"><button type="button" id="routing-save" className="btn btn-primary" disabled={busy || (selfChanged && selfOk && !selfReason.trim())} onClick={save}>Save</button></div>
     </div>
   );
 }

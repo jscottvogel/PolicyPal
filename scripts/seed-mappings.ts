@@ -48,8 +48,9 @@ for (const [docRe, textRe, ref, rationale] of RULES) {
     if (!ctl) continue;
     const hits = clauses.filter((c) => /vacation|leave|pto|acceptable|aup|use policy/i.test(c.title) && docRe.test(c.title) && textRe.test(c.text)).slice(0, MAX_PER_RULE);
     for (const h of hits) {
-        const r = await q(`INSERT INTO clause_control_map (clause_id, control_id, rationale, mapped_by, source)
-                           VALUES ($1,$2,$3,'seed-mappings','manual') ON CONFLICT DO NOTHING RETURNING 1`, [h.clause_id, ctl, rationale]);
+        // Keyword-rule demo mappings are proposals: they only count toward coverage once a human approves them.
+        const r = await q(`INSERT INTO clause_control_map (clause_id, control_id, rationale, mapped_by, source, status, method, proposed_by)
+                           VALUES ($1,$2,$3,'seed-mappings','manual','proposed','seed','system:seed') ON CONFLICT DO NOTHING RETURNING 1`, [h.clause_id, ctl, rationale]);
         made += r.length;
         if (r.length) console.log(`  ${ref} <- [${h.title}] ${h.text.slice(0, 70).replace(/\s+/g, ' ')}`);
     }

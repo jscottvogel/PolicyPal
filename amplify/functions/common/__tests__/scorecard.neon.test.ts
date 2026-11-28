@@ -23,8 +23,10 @@ describe.skipIf(!url)('scorecard (Neon, read-only)', () => {
         expect(sc.frameworks.length).toBeGreaterThan(0);
         for (const f of sc.frameworks) {
             expect(f.covered).toBeLessThanOrEqual(f.total);
-            expect(f.percent).toBeGreaterThanOrEqual(0);
+            if (f.catalogComplete === false) { expect(f.percent).toBeNull(); expect(f.note).toBe('partial catalog'); }
+            else expect(f.percent).toBeGreaterThanOrEqual(0);
         }
+        expect(Array.isArray(sc.warnings)).toBe(true);
         const nist = sc.frameworks.find((f) => f.key === 'nist-800-53r5');
         if (nist) expect(nist.total).toBeLessThan(600); // base controls only
         expect(sc.topGaps.length).toBeLessThanOrEqual(10);

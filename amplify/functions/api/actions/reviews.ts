@@ -1,13 +1,14 @@
 /** Review routing actions: queues, decisions, open requests, pre-checks, chain override. */
-import { getSql } from '../../common/db';
-import { requireAdmin, requireAuth, UserError, type ActionHandler, type ActionContext } from '../types';
+import { getSql, withTx } from '../../common/db';
+import { requireAdmin, requireAuth, tenantOf, UserError, type ActionHandler, type ActionContext } from '../types';
+import { consumeOverride } from '../../common/lifecycle/overrides';
 import { requireViewVersion } from '../access';
 import { decideReview, createDraft, saveDraft } from '../../common/lifecycle/workflow';
 import { analyzeVersion, overrideChain, reviewerStatus, canDecide, loadSetting, applyAiDraftStages, loadTemplate } from '../../common/lifecycle/review-routing';
 import { latestAssessment } from '../../common/authoring/tone-store';
 import { listConflicts } from '../../common/lifecycle/conflicts';
 
-const actor = (ctx: ActionContext) => ({ userId: ctx.userId, isAdmin: ctx.isAdmin, email: ctx.email ?? null });
+const actor = (ctx: ActionContext) => ({ userId: ctx.userId, isAdmin: ctx.isAdmin, email: ctx.email ?? null, tenantId: tenantOf(ctx) });
 const ids = (ctx: ActionContext) => [ctx.userId, ...(ctx.email ? [ctx.email] : [])].map((x) => x.toLowerCase());
 
 const REQUEST_COLS = (sql: any) => sql`
@@ -16,12 +17,13 @@ const REQUEST_COLS = (sql: any) => sql`
     rr.submitted_by AS "submittedBy", rr.created_at AS "createdAt", rr.closed_at AS "closedAt", rr.kind, rr.attachments,
     pv.version_label AS "versionLabel", pv.status AS "versionStatus", pv.origin, d.id AS "documentId", d.title, d.department`;
 
-async function loadRequest(sql: any, where: { id?: string; versionId?: string }) {
+async function loadRequest(sql: any, where: { id?: string; versionId?: string }, tenant: string) {
     const rows = where.id
         ? await sql`SELECT ${REQUEST_COLS(sql)} FROM review_request rr JOIN policy_version pv ON pv.id = rr.version_id
-                    JOIN policy_document d ON d.id = pv.document_id WHERE rr.id = ${where.id}`
+                    JOIN policy_document d ON d.id = pv.document_id WHERE rr.id = ${where.id} AND d.tenant_id = ${tenant}`
         : await sql`SELECT ${REQUEST_COLS(sql)} FROM review_request rr JOIN policy_version pv ON pv.id = rr.version_id
-                    JOIN policy_document d ON d.id = pv.document_id WHERE rr.version_id = ${where.versionId} ORDER BY rr.created_at DESC LIMIT 1`;
+                    JOIN policy_document d ON d.id = pv.document_id WHERE rr.version_id = ${where.versionId} AND d.tenant_id = ${tenant}
+                    ORDER BY rr.created_at DESC LIMIT 1`;
     return rows[0] ?? null;
 }
 
@@ -38,7 +40,7 @@ export const actions: Record<string, ActionHandler> = {
                    ${REQUEST_COLS(sql)}, rr.id AS "requestId"
             FROM review_task t JOIN review_request rr ON rr.id = t.request_id
             JOIN policy_version pv ON pv.id = rr.version_id JOIN policy_document d ON d.id = pv.document_id
-            WHERE t.status = 'open' AND rr.status = 'open' AND t.stage = rr.current_stage
+            WHERE t.status = 'open' AND rr.status = 'open' AND t.stage = rr.current_stage AND d.tenant_id = ${tenantOf(ctx)}
               AND (EXISTS (SELECT 1 FROM unnest(t.assignees) a WHERE lower(a) = ANY(${me}::text[]))
                    OR (${ctx.isAdmin} AND cardinality(t.assignees) = 0))
             ORDER BY t.created_at`;
@@ -60,14 +62,14 @@ export const actions: Record<string, ActionHandler> = {
                                     'assignees', t.assignees, 'decidedBy', t.decided_by, 'decidedAt', t.decided_at) ORDER BY t.stage, t.created_at)
                              FROM review_task t WHERE t.request_id = rr.id AND t.status <> 'superseded'), '[]') AS tasks
             FROM review_request rr JOIN policy_version pv ON pv.id = rr.version_id JOIN policy_document d ON d.id = pv.document_id
-            WHERE (${status} = 'all' OR rr.status = ${status})
+            WHERE (${status} = 'all' OR rr.status = ${status}) AND d.tenant_id = ${tenantOf(ctx)}
             ORDER BY rr.created_at DESC LIMIT 200`;
     },
 
     /** Request detail: chain, tasks, comments, clauses (for clause-level comments) and events. */
     'reviews.getRequest': async (p, ctx) => {
         const sql: any = getSql();
-        const r = await loadRequest(sql, { id: p?.id, versionId: p?.versionId });
+        const r = await loadRequest(sql, { id: p?.id, versionId: p?.versionId }, tenantOf(ctx));
         if (!r) return null;
         const tasks = await sql`SELECT id, stage, slot, label, assignees, status, decided_by AS "decidedBy", decided_at AS "decidedAt",
                                        comment, clause_id AS "clauseId", hash, created_at AS "createdAt"
@@ -90,7 +92,7 @@ export const actions: Record<string, ActionHandler> = {
     'reviews.comment': async (p, ctx) => {
         if (!p?.requestId || !p?.body?.trim()) throw new Error('requestId and body required');
         const sql: any = getSql();
-        const r = await loadRequest(sql, { id: p.requestId });
+        const r = await loadRequest(sql, { id: p.requestId }, tenantOf(ctx));
         if (!r) throw new Error('Review request not found');
         const tasks = await sql`SELECT assignees FROM review_task WHERE request_id = ${r.id}`;
         if (!(ctx.isAdmin || r.submittedBy === ctx.userId || tasks.some((t: any) => canDecide(t.assignees ?? [], { ...actor(ctx), isAdmin: false }))))
@@ -115,7 +117,8 @@ export const actions: Record<string, ActionHandler> = {
         requireAdmin(ctx);
         if (!p?.versionId) throw new Error('versionId required');
         const sql: any = getSql();
-        const analysis = await analyzeVersion(sql, p.versionId);
+        const tenant = tenantOf(ctx);
+        const analysis = await analyzeVersion(sql, p.versionId, true, tenant);
         const [conflicts, rules, mapping] = await Promise.all([
             listConflicts(sql, { documentId: analysis.documentId, status: 'open' }),
             sql`SELECT r.id, r.name, r.enabled, r.clause_id AS "clauseId",
@@ -130,9 +133,9 @@ export const actions: Record<string, ActionHandler> = {
         const brokenRules = rules.filter((r: any) => !r.clausePresent);
         const [ver] = await sql`SELECT origin FROM policy_version WHERE id = ${p.versionId}`;
         const origin = ver?.origin ?? 'human';
-        const aiRequired = (await loadSetting(sql, 'ai_draft_extra_stages', true)) !== false;
-        const template = applyAiDraftStages(await loadTemplate(sql, analysis.tier), { origin, required: aiRequired });
-        const [tone, threshold] = await Promise.all([latestAssessment(sql, p.versionId), loadSetting(sql, 'tone_threshold', 70)]);
+        const aiRequired = (await loadSetting(sql, 'ai_draft_extra_stages', true, tenant)) !== false;
+        const template = applyAiDraftStages(await loadTemplate(sql, analysis.tier, tenant), { origin, required: aiRequired });
+        const [tone, threshold] = await Promise.all([latestAssessment(sql, p.versionId), loadSetting(sql, 'tone_threshold', 70, tenant)]);
         return {
             ...analysis,
             conflicts: conflicts.slice(0, 50),
@@ -144,10 +147,23 @@ export const actions: Record<string, ActionHandler> = {
         };
     },
 
+    /**
+     * Replace the chain of an open request. Requires an approved `chain_override` override from a
+     * second admin (pass overrideId / overrideIds); waiving AI stages also needs `waive_ai_stages`.
+     * The override's params.stages (if set) win over p.stages.
+     */
     'reviews.overrideChain': async (p, ctx) => {
         requireAdmin(ctx);
-        if (!p?.requestId) throw new Error('requestId required');
-        return overrideChain(getSql(), p.requestId, p.stages, p.reason, ctx.userId, { waiveAiStages: !!p.waiveAiStages });
+        if (!p?.requestId) throw new UserError('requestId required');
+        const who = actor(ctx);
+        return withTx(getSql(), async (sql: any) => {
+            const target = { requestId: p.requestId };
+            const o = await consumeOverride(sql, { id: p.overrideId, ids: p.overrideIds, kind: 'chain_override', ...target }, who);
+            if (p.waiveAiStages) await consumeOverride(sql, { id: p.waiveOverrideId, ids: p.overrideIds, kind: 'waive_ai_stages', ...target }, who);
+            const reason = `${o.reason} (requested by ${o.requested_by}, approved by ${o.decided_by})`;
+            return overrideChain(sql, p.requestId, o.params?.stages ?? p.stages, reason, ctx.userId,
+                { waiveAiStages: !!p.waiveAiStages, overrideApproved: true, tenantId: who.tenantId });
+        });
     },
 
     /** Admin authoring workspace: every version with its document, routing info and open review stage. */
@@ -166,6 +182,7 @@ export const actions: Record<string, ActionHandler> = {
             FROM policy_version pv JOIN policy_document d ON d.id = pv.document_id
             LEFT JOIN LATERAL (SELECT * FROM review_request r WHERE r.version_id = pv.id AND r.status = 'open'
                                ORDER BY r.created_at DESC LIMIT 1) rr ON true
+            WHERE d.tenant_id = ${tenantOf(ctx)}
             ORDER BY pv.created_at DESC LIMIT 500`;
     },
 
@@ -177,8 +194,8 @@ export const actions: Record<string, ActionHandler> = {
         const sql: any = getSql();
         const base = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'policy';
         const slug = `${base}-${Date.now().toString(36)}`;
-        const [d] = await sql`INSERT INTO policy_document (frbr_work_uri, title, slug, department, owner, owner_id)
-                              VALUES (${`/akn/us/doc/policy/${slug}`}, ${title}, ${slug}, ${p.department?.trim() || null},
+        const [d] = await sql`INSERT INTO policy_document (tenant_id, frbr_work_uri, title, slug, department, owner, owner_id)
+                              VALUES (${tenantOf(ctx)}, ${`/akn/us/doc/policy/${slug}`}, ${title}, ${slug}, ${p.department?.trim() || null},
                                       ${p.owner?.trim() || null}, ${p.ownerId?.trim() || null}) RETURNING id`;
         const who = actor(ctx);
         const { versionId } = await createDraft(sql, { documentId: d.id, versionLabel: String(p.versionLabel || '1.0') }, who);

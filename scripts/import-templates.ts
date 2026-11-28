@@ -118,9 +118,11 @@ async function main() {
         const controls = new Map<string, { via: 'direct' | 'crosswalk'; sections: Set<string> }>();
         const headingOf = new Map(t.sections.map((s) => [s.procedureId, s.heading]));
         const refs = t.procedureRefs.map((r) => {
-            let fk = frameworkFor(r.standard);
-            let id = fk ? mapRefToFramework(fk, r.ref, idx.get(fk) ?? new Map()) : null;
-            if (!id && r.standard.startsWith('PCI')) { fk = 'pci-dss-4'; id = mapRefToFramework(fk, r.ref, idx.get(fk) ?? new Map()); }
+            const fk = frameworkFor(r.standard);
+            const id = fk ? mapRefToFramework(fk, r.ref, idx.get(fk) ?? new Map()) : null;
+            // PCI DSS 3.2.1 refs are NOT matched to PCI DSS 4.0 by number (requirements were renumbered/rewritten
+            // between versions); they are kept raw and flagged unmapped.
+            const isPci3 = /^PCI/i.test(r.standard) && !/(v|dss\s*)4/i.test(r.standard);
             const secs = r.procedures.map((p) => headingOf.get(p)).filter(Boolean) as string[];
             if (id) {
                 const e = controls.get(id) ?? { via: 'direct' as const, sections: new Set<string>() };
@@ -131,7 +133,8 @@ async function main() {
                 }
             }
             const st = (stats[r.standard] ??= { total: 0, mapped: 0 }); st.total++; if (id) st.mapped++;
-            return { standard: r.standard, ref: r.ref, framework: fk, mapped: !!id, procedures: r.procedures };
+            return { standard: r.standard, ref: r.ref, framework: fk, mapped: !!id, procedures: r.procedures,
+                ...(isPci3 ? { note: 'PCI DSS 3.2.1 ref; not matched to PCI DSS 4.0 (no cross-version matching)' } : {}) };
         });
         const attribution = buildAttribution({ title: t.title, author: src.author, repo: src.repo, path: t.path, commit: src.commit, license: src.license });
         const summary = firstParagraph(t.markdown.replace(/\{\{company\}\}/g, 'the Company'));

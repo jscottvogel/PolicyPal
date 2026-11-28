@@ -6,6 +6,8 @@
  */
 import { createHash, randomUUID } from 'crypto';
 import { createRequire } from 'module';
+import { recordVersionEvent, DEFAULT_TENANT } from '../audit';
+import { UserError } from '../../api/types';
 
 type Sql = any;
 
@@ -142,25 +144,27 @@ export const decisionHash = (parts: (string | null | undefined)[]) =>
 
 // ============================== DB helpers ==============================
 
-export async function loadAreas(sql: Sql, all = false): Promise<AreaDef[]> {
+const T = (t?: string | null) => t || DEFAULT_TENANT;
+
+export async function loadAreas(sql: Sql, all = false, tenantId?: string | null): Promise<AreaDef[]> {
     return all
-        ? sql`SELECT key, name, description, scf_domains, frameworks, high_risk, enabled, sort FROM compliance_area ORDER BY sort, key`
-        : sql`SELECT key, name, description, scf_domains, frameworks, high_risk, enabled, sort FROM compliance_area WHERE enabled ORDER BY sort, key`;
+        ? sql`SELECT key, name, description, scf_domains, frameworks, high_risk, enabled, sort FROM compliance_area WHERE tenant_id = ${T(tenantId)} ORDER BY sort, key`
+        : sql`SELECT key, name, description, scf_domains, frameworks, high_risk, enabled, sort FROM compliance_area WHERE tenant_id = ${T(tenantId)} AND enabled ORDER BY sort, key`;
 }
 
-export async function loadSetting<T>(sql: Sql, key: string, fallback: T): Promise<T> {
-    const r = await sql`SELECT value FROM review_setting WHERE key = ${key}`;
+export async function loadSetting<T>(sql: Sql, key: string, fallback: T, tenantId?: string | null): Promise<T> {
+    const r = await sql`SELECT value FROM review_setting WHERE key = ${key} AND tenant_id = ${T(tenantId)}`;
     return r.length ? (r[0].value as T) : fallback;
 }
 
-export async function loadTemplate(sql: Sql, tier: Tier): Promise<StageTemplate[]> {
-    const r = await sql`SELECT stages FROM approval_chain_template WHERE tier = ${tier}`;
+export async function loadTemplate(sql: Sql, tier: Tier, tenantId?: string | null): Promise<StageTemplate[]> {
+    const r = await sql`SELECT stages FROM approval_chain_template WHERE tier = ${tier} AND tenant_id = ${T(tenantId)}`;
     if (!r.length) return [{ name: 'Owner sign-off', kind: 'owner', quorum: 'any' }];
     return validateStages(r[0].stages);
 }
 
-export async function loadReviewerMap(sql: Sql): Promise<ReviewerMap> {
-    const rows = await sql`SELECT scope, area_key, user_id, email FROM area_reviewer`;
+export async function loadReviewerMap(sql: Sql, tenantId?: string | null): Promise<ReviewerMap> {
+    const rows = await sql`SELECT scope, area_key, user_id, email FROM area_reviewer WHERE tenant_id = ${T(tenantId)}`;
     const m: ReviewerMap = {};
     for (const r of rows) (m[`${r.scope}:${r.area_key}`] ??= []).push(r.user_id || r.email);
     return m;
@@ -186,14 +190,15 @@ export async function areaSignals(sql: Sql, versionId: string): Promise<AreaSign
  * Pre-check analysis: suggested areas + system sensitivity. Persists derived values on the
  * document (areas, sensitivity) unless `persist` is false. Admin overrides are preserved.
  */
-export async function analyzeVersion(sql: Sql, versionId: string, persist = true) {
+export async function analyzeVersion(sql: Sql, versionId: string, persist = true, tenantId?: string | null) {
     const [v] = await sql`SELECT pv.document_id, d.sensitivity_override, d.sensitivity_reason, d.owner_id, d.owner
-                          FROM policy_version pv JOIN policy_document d ON d.id = pv.document_id WHERE pv.id = ${versionId}`;
+                          FROM policy_version pv JOIN policy_document d ON d.id = pv.document_id
+                          WHERE pv.id = ${versionId} AND d.tenant_id = ${T(tenantId)}`;
     if (!v) throw new Error('Version not found');
-    const areas = await loadAreas(sql);
+    const areas = await loadAreas(sql, false, tenantId);
     const signals = await areaSignals(sql, versionId);
     const suggested = suggestAreas(signals, areas);
-    const threshold = Number(await loadSetting(sql, 'critical_area_threshold', 4)) || 4;
+    const threshold = Number(await loadSetting(sql, 'critical_area_threshold', 4, tenantId)) || 4;
     const derived = deriveSensitivity(suggested, areas, threshold);
     if (persist) await sql`UPDATE policy_document SET areas = ${suggested}::text[], sensitivity = ${derived} WHERE id = ${v.document_id}`;
     return {
@@ -226,41 +231,44 @@ export async function supersedeOpen(sql: Sql, requestId: string, stage?: number)
     else await sql`UPDATE review_task SET status = 'superseded' WHERE request_id = ${requestId} AND stage = ${stage} AND status = 'open'`;
 }
 
-/** Resolve whether AI-draft stages apply; validates an admin waiver (reason required). */
-export async function aiStagePolicy(sql: Sql, versionId: string, p: { waiveAiStages?: boolean; overrideReason?: string; isAdmin?: boolean }) {
+/**
+ * Resolve whether AI-draft stages apply. A waiver must already have been authorised by a
+ * second admin (consumed waive_ai_stages override => overrideApproved) and carry a reason.
+ */
+export async function aiStagePolicy(sql: Sql, versionId: string, p: { waiveAiStages?: boolean; overrideReason?: string; overrideApproved?: boolean; tenantId?: string | null }) {
     const [v] = await sql`SELECT origin FROM policy_version WHERE id = ${versionId}`;
     const origin = v?.origin ?? 'human';
-    const required = (await loadSetting(sql, 'ai_draft_extra_stages', true)) !== false;
+    const required = (await loadSetting(sql, 'ai_draft_extra_stages', true, p.tenantId)) !== false;
     const waived = origin === 'ai' && !!p.waiveAiStages;
     if (waived) {
-        if (!p.isAdmin) throw new Error('Forbidden: only an admin can waive the AI-draft review stages');
-        if (!p.overrideReason?.trim()) throw new Error('A reason is required to waive the AI-draft review stages');
+        if (!p.overrideApproved) throw new UserError('Forbidden: waiving the AI-draft review stages requires an override approved by a second admin');
+        if (!p.overrideReason?.trim()) throw new UserError('A reason is required to waive the AI-draft review stages');
     }
     return { origin, required, waived };
 }
 
 export async function createReviewRequest(
     sql: Sql, versionId: string, submitterId: string,
-    p: { chainOverride?: unknown; overrideReason?: string; effectiveFrom?: string | null; isAdmin?: boolean; waiveAiStages?: boolean } = {},
+    p: { chainOverride?: unknown; overrideReason?: string; effectiveFrom?: string | null; isAdmin?: boolean; waiveAiStages?: boolean;
+         /** true when the chain override / waiver was authorised by a consumed second-admin override_request. */
+         overrideApproved?: boolean; tenantId?: string | null } = {},
 ) {
-    const a = await analyzeVersion(sql, versionId);
+    const tenantId = p.tenantId;
+    const a = await analyzeVersion(sql, versionId, true, tenantId);
     let template: StageTemplate[];
     const override = p.chainOverride != null;
     if (override) {
-        if (!p.isAdmin) throw new Error('Forbidden: chain override requires admin');
-        if (!p.overrideReason?.trim()) throw new Error('A reason is required to override the approval chain');
+        if (!p.overrideApproved) throw new UserError('Forbidden: chain override requires an override approved by a second admin');
+        if (!p.overrideReason?.trim()) throw new UserError('A reason is required to override the approval chain');
         template = validateStages(p.chainOverride);
-    } else template = await loadTemplate(sql, a.tier);
+    } else template = await loadTemplate(sql, a.tier, tenantId);
     const ai = await aiStagePolicy(sql, versionId, p);
     template = applyAiDraftStages(template, ai);
-    if (ai.waived) {
-        await sql`INSERT INTO version_event (policy_version_id, event, actor, comment)
-                  VALUES (${versionId}, 'ai_stages_waived', ${submitterId}, ${p.overrideReason!.trim()})`;
-    }
-    const areaDefs = await loadAreas(sql);
+    if (ai.waived) await recordVersionEvent(sql, { versionId, event: 'ai_stages_waived', actor: submitterId, comment: p.overrideReason!.trim(), tenantId });
+    const areaDefs = await loadAreas(sql, false, tenantId);
     const chain = buildChain(template, {
         areas: a.areas, areaNames: Object.fromEntries(areaDefs.map((x) => [x.key, x.name])),
-        reviewers: await loadReviewerMap(sql), ownerId: a.ownerId, submitterId,
+        reviewers: await loadReviewerMap(sql, tenantId), ownerId: a.ownerId, submitterId,
     });
     const id = randomUUID();
     await sql`INSERT INTO review_request (id, version_id, tier, areas, chain, current_stage, chain_override, override_reason, effective_from, submitted_by)
@@ -270,28 +278,30 @@ export async function createReviewRequest(
     return { id, tier: a.tier, areas: a.areas, chain };
 }
 
-/** Replace the chain of an open request (admin, with reason). Restarts at stage 1. */
-export async function overrideChain(sql: Sql, requestId: string, stages: unknown, reason: string, actorId: string, opts: { waiveAiStages?: boolean } = {}) {
-    if (!reason?.trim()) throw new Error('A reason is required to override the approval chain');
+/**
+ * Replace the chain of an open request. Restarts at stage 1. The caller must have consumed an
+ * approved chain_override (and, for waivers, waive_ai_stages) override_request.
+ */
+export async function overrideChain(sql: Sql, requestId: string, stages: unknown, reason: string, actorId: string,
+    opts: { waiveAiStages?: boolean; overrideApproved?: boolean; tenantId?: string | null } = {}) {
+    if (!opts.overrideApproved) throw new UserError('Forbidden: chain override requires an override approved by a second admin');
+    if (!reason?.trim()) throw new UserError('A reason is required to override the approval chain');
+    const tenantId = opts.tenantId;
     const [r] = await sql`SELECT rr.*, d.owner_id FROM review_request rr JOIN policy_version pv ON pv.id = rr.version_id
-                          JOIN policy_document d ON d.id = pv.document_id WHERE rr.id = ${requestId}`;
-    if (!r || r.status !== 'open') throw new Error('Review request is not open');
-    const ai = await aiStagePolicy(sql, r.version_id, { waiveAiStages: opts.waiveAiStages, overrideReason: reason, isAdmin: true });
+                          JOIN policy_document d ON d.id = pv.document_id WHERE rr.id = ${requestId} AND d.tenant_id = ${T(tenantId)}`;
+    if (!r || r.status !== 'open') throw new UserError('Review request is not open');
+    const ai = await aiStagePolicy(sql, r.version_id, { waiveAiStages: opts.waiveAiStages, overrideReason: reason, overrideApproved: true, tenantId });
     const template = r.kind === 'refresh' ? validateStages(stages) : applyAiDraftStages(validateStages(stages), ai);
-    if (ai.waived) {
-        await sql`INSERT INTO version_event (policy_version_id, event, actor, comment)
-                  VALUES (${r.version_id}, 'ai_stages_waived', ${actorId}, ${reason.trim()})`;
-    }
-    const areaDefs = await loadAreas(sql);
+    if (ai.waived) await recordVersionEvent(sql, { versionId: r.version_id, event: 'ai_stages_waived', actor: actorId, comment: reason.trim(), tenantId });
+    const areaDefs = await loadAreas(sql, false, tenantId);
     const chain = buildChain(template, {
         areas: r.areas, areaNames: Object.fromEntries(areaDefs.map((x) => [x.key, x.name])),
-        reviewers: await loadReviewerMap(sql), ownerId: r.owner_id, submitterId: r.submitted_by,
+        reviewers: await loadReviewerMap(sql, tenantId), ownerId: r.owner_id, submitterId: r.submitted_by,
     });
     await supersedeOpen(sql, requestId);
     await sql`UPDATE review_request SET chain = ${JSON.stringify(chain)}::jsonb, chain_override = true, override_reason = ${reason.trim()} WHERE id = ${requestId}`;
     await activateStage(sql, requestId, chain, 0);
-    await sql`INSERT INTO version_event (policy_version_id, event, actor, comment)
-              VALUES (${r.version_id}, 'chain_overridden', ${actorId}, ${reason.trim()})`;
+    await recordVersionEvent(sql, { versionId: r.version_id, event: 'chain_overridden', actor: actorId, comment: reason.trim(), tenantId, data: { requestId } });
     return { chain };
 }
 
@@ -302,24 +312,25 @@ export const REFRESH_TEMPLATE: StageTemplate[] = [TONE_STAGE];
  * Approval closes it and records a 'reviewed' event (resets the review clock); changes/reject close it as returned
  * without touching the published version — the owner then drafts a new version.
  */
-export async function openRefreshReview(sql: Sql, versionId: string, attachments: Record<string, unknown>, actorId = 'system') {
+export async function openRefreshReview(sql: Sql, versionId: string, attachments: Record<string, unknown>, actorId = 'system', tenantId?: string | null) {
     const existing = await sql`SELECT id FROM review_request WHERE version_id = ${versionId} AND status = 'open' AND kind = 'refresh' LIMIT 1`;
     if (existing.length) return { id: existing[0].id as string, existing: true };
-    const [v] = await sql`SELECT d.owner_id, coalesce(d.sensitivity_override, d.sensitivity, 'standard') AS tier, d.areas
+    const [v] = await sql`SELECT d.owner_id, coalesce(d.sensitivity_override, d.sensitivity, 'standard') AS tier, d.areas, d.tenant_id
                           FROM policy_version pv JOIN policy_document d ON d.id = pv.document_id WHERE pv.id = ${versionId}`;
     if (!v) throw new Error('Version not found');
-    const areaDefs = await loadAreas(sql, true);
+    if (tenantId && v.tenant_id && v.tenant_id !== tenantId) throw new Error('Version not found');
+    const tenant = tenantId || v.tenant_id || DEFAULT_TENANT;
+    const areaDefs = await loadAreas(sql, true, tenant);
     const chain = buildChain(REFRESH_TEMPLATE, {
         areas: [], areaNames: Object.fromEntries(areaDefs.map((x) => [x.key, x.name])),
-        reviewers: await loadReviewerMap(sql), ownerId: v.owner_id, submitterId: null,
+        reviewers: await loadReviewerMap(sql, tenant), ownerId: v.owner_id, submitterId: null,
     });
     const id = randomUUID();
     await sql`INSERT INTO review_request (id, version_id, tier, areas, chain, current_stage, kind, attachments, submitted_by)
               VALUES (${id}, ${versionId}, ${v.tier}, ${[TONE_AREA]}::text[], ${JSON.stringify(chain)}::jsonb, 0, 'refresh',
                       ${JSON.stringify(attachments)}::jsonb, ${actorId})`;
     await activateStage(sql, id, chain, 0);
-    await sql`INSERT INTO version_event (policy_version_id, event, actor, comment)
-              VALUES (${versionId}, 'refresh_opened', ${actorId}, ${`tone ${attachments.score ?? '?'} < ${attachments.threshold ?? '?'}`})`;
+    await recordVersionEvent(sql, { versionId, event: 'refresh_opened', actor: actorId, comment: `tone ${attachments.score ?? '?'} < ${attachments.threshold ?? '?'}`, tenantId: tenant, data: { requestId: id } });
     return { id, existing: false };
 }
 

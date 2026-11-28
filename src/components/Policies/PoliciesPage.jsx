@@ -7,6 +7,7 @@ import { VersionEditor } from '../Editor/EditorView';
 import { ChainProgress, TierChip, TIER_TONE } from '../Reviews/ReviewParts';
 import { ChainEditor } from '../Settings/ChainEditor';
 import TonePanel, { ToneScore } from '../Authoring/TonePanel';
+import { OverrideRequestBox } from '../Overrides/OverridePanel';
 
 const AiDraftModal = lazy(() => import('../Authoring/AiDraftModal'));
 const TemplateGallery = lazy(() => import('../Templates/TemplateGallery'));
@@ -114,13 +115,21 @@ function SubmitModal({ open, version, onClose, onSubmitted }) {
   const shownTemplate = template && waive ? template.filter((s) => !(s.kind === 'areas' && (s.areas || []).includes('tone')) && !(s.kind === 'roles' && (s.roles || []).includes('legal') && !(settings.data?.chains?.find((c) => c.tier === p?.tier)?.stages || []).some((x) => x.kind === 'roles' && (x.roles || []).includes('legal')))) : template;
   const runTone = async () => { setToneBusy(true); try { await mutate('authoring.toneCheck', { versionId: version.id, trigger: 'precheck' }); await pre.reload(); } catch (e) { setErr(e.message); } finally { setToneBusy(false); } };
 
+  const [ovrIds, setOvrIds] = useState({});
+  const setOvr = (k) => (id) => setOvrIds((m) => (m[k] === id ? m : { ...m, [k]: id }));
+  const backdated = effectiveFrom < today();
+  const target = version ? { versionId: version.id, documentId: version.documentId || undefined } : {};
+  const needIds = [override && 'chain', waive && 'waive', backdated && 'backdate'].filter(Boolean);
+  const missing = needIds.some((k) => !ovrIds[k]);
+
   const submit = async () => {
     setBusy(true); setErr('');
     try {
       const r = await mutate('lifecycle.submit', {
         versionId: version.id, comment: comment || undefined, effectiveFrom,
-        ...(override ? { chainOverride: stages, overrideReason: reason } : {}),
-        ...(waive ? { waiveAiStages: true, overrideReason: override ? `${reason} | AI stages waived: ${waiveReason}` : waiveReason } : {}),
+        ...(override ? { chainOverride: stages } : {}),
+        ...(waive ? { waiveAiStages: true } : {}),
+        overrideIds: needIds.map((k) => ovrIds[k]).filter(Boolean),
       });
       onSubmitted(r);
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
@@ -156,25 +165,26 @@ function SubmitModal({ open, version, onClose, onSubmitted }) {
           )}
           {p.aiStagesRequired && (
             <>
-              <label className="check"><input type="checkbox" id="submit-waive-ai" checked={waive} onChange={(e) => setWaive(e.target.checked)} /> Waive the AI-draft Tone &amp; Style / Legal stages (admin, logged)</label>
-              {waive && <label className="field"><span>Waiver reason (required, recorded in the audit trail)</span><input id="submit-waive-reason" value={waiveReason} onChange={(e) => setWaiveReason(e.target.value)} /></label>}
+              <label className="check"><input type="checkbox" id="submit-waive-ai" checked={waive} onChange={(e) => setWaive(e.target.checked)} /> Waive the AI-draft Tone &amp; Style / Legal stages (needs a second admin)</label>
+              {waive && <OverrideRequestBox kind="waive_ai_stages" target={target} idPrefix="submit-waive" onApproved={setOvr('waive')} />}
             </>
           )}
-          <label className="check"><input type="checkbox" id="submit-override" checked={override} onChange={(e) => { setOverride(e.target.checked); if (e.target.checked && template) setStages(template); }} /> Override approval chain for this submission</label>
+          <label className="check"><input type="checkbox" id="submit-override" checked={override} onChange={(e) => { setOverride(e.target.checked); if (e.target.checked && template) setStages(template); }} /> Override approval chain for this submission (needs a second admin)</label>
           {override && (
             <div className="panel inset">
               <ChainEditor value={stages} onChange={setStages} idPrefix="sub" />
-              <label className="field"><span>Override reason (required)</span><input id="submit-override-reason" value={reason} onChange={(e) => setReason(e.target.value)} /></label>
+              <OverrideRequestBox kind="chain_override" target={target} params={{ stages }} idPrefix="submit-chain" onApproved={setOvr('chain')} />
             </div>
           )}
           <div className="form-grid">
             <label className="field"><span>Requested effective date</span><input id="submit-effective" type="date" value={effectiveFrom} onChange={(e) => setEffectiveFrom(e.target.value)} /></label>
             <label className="field"><span>Note to reviewers</span><input id="submit-comment" value={comment} onChange={(e) => setComment(e.target.value)} /></label>
           </div>
+          {backdated && <OverrideRequestBox kind="backdate" target={target} params={{ effectiveFrom }} idPrefix="submit-backdate" onApproved={setOvr('backdate')} />}
           {err && <div className="banner banner-red">{err}</div>}
           <div className="row-end">
             <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
-            <button type="button" id="submit-confirm" className="btn btn-primary" disabled={busy || (override && (!reason.trim() || !stages.length)) || (waive && !waiveReason.trim())} onClick={submit}>{busy ? 'Submitting…' : p.ok ? '🚀 Submit for review' : 'Submit anyway'}</button>
+            <button type="button" id="submit-confirm" className="btn btn-primary" disabled={busy || (override && !stages.length) || missing} onClick={submit}>{busy ? 'Submitting…' : missing ? 'Awaiting override approval' : p.ok ? '🚀 Submit for review' : 'Submit anyway'}</button>
           </div>
         </>
       )}
@@ -189,7 +199,10 @@ function RoutingPanel({ doc, version, onChanged }) {
   const [reason, setReason] = useState('');
   const [owner, setOwner] = useState(null);
   const [msg, setMsg] = useState(null);
+  const [downId, setDownId] = useState(null);
   const d = r.data;
+  const current = d ? (d.sensitivityOverride || d.sensitivity || 'standard') : 'standard';
+  const isDown = (t) => d && TIERS.indexOf(t ?? (d.sensitivity || 'standard')) < TIERS.indexOf(current);
   const act = async (fn, ok) => { setMsg(null); try { await fn(); setMsg({ tone: 'green', text: ok }); r.reload(); onChanged?.(); } catch (e) { setMsg({ tone: 'red', text: e.message }); } };
   return (
     <div className="panel glass">
@@ -204,9 +217,10 @@ function RoutingPanel({ doc, version, onChanged }) {
           <details className="small"><summary>Override sensitivity</summary>
             <div className="tag-row">{TIERS.map((t) => <button key={t} type="button" id={`tier-${t}`} className={`btn btn-sm ${tier === t ? 'btn-primary' : 'btn-ghost'}`} style={tier === t ? undefined : { color: `var(--${TIER_TONE[t] === 'teal' ? 'teal' : TIER_TONE[t]})` }} onClick={() => setTier(t)}>{t}</button>)}</div>
             <input id="tier-reason" placeholder="Reason (required)" value={reason} onChange={(e) => setReason(e.target.value)} style={{ width: '100%' }} />
+            {tier && isDown(tier) && <OverrideRequestBox kind="sensitivity_downgrade" target={{ documentId: doc.id }} params={{ tier }} idPrefix="tier-down" onApproved={setDownId} />}
             <div className="row-end" style={{ marginTop: 8 }}>
-              {d.sensitivityOverride && <button type="button" id="tier-clear" className="btn btn-ghost btn-sm" onClick={() => act(() => mutate('settings.setSensitivity', { documentId: doc.id, tier: null }), 'Override cleared.')}>Clear override</button>}
-              <button type="button" id="tier-save" className="btn btn-secondary btn-sm" disabled={!tier || !reason.trim()} onClick={() => act(() => mutate('settings.setSensitivity', { documentId: doc.id, tier, reason }), 'Sensitivity overridden.')}>Apply</button>
+              {d.sensitivityOverride && <button type="button" id="tier-clear" className="btn btn-ghost btn-sm" disabled={isDown(null)} title={isDown(null) ? 'Clearing lowers sensitivity: request a downgrade to the system tier instead' : undefined} onClick={() => act(() => mutate('settings.setSensitivity', { documentId: doc.id, tier: null }), 'Override cleared.')}>Clear override</button>}
+              <button type="button" id="tier-save" className="btn btn-secondary btn-sm" disabled={!tier || !reason.trim() || (isDown(tier) && !downId)} onClick={() => act(() => mutate('settings.setSensitivity', { documentId: doc.id, tier, reason, overrideId: isDown(tier) ? downId : undefined }), 'Sensitivity overridden.')}>Apply</button>
             </div>
           </details>
           <label className="field" style={{ marginTop: 10 }}><span>Owner (signs off)</span>

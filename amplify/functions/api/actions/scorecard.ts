@@ -1,17 +1,18 @@
 import { getSql } from '../../common/db';
 import { getProfile } from '../../common/escalation';
-import { requireAdmin, type ActionContext, type ActionHandler } from '../types';
+import { requireAdmin, tenantOf, type ActionContext, type ActionHandler } from '../types';
 import { computeScorecard, scorecardHistory, scorecardToCsv, scopeOf, takeSnapshot, TRIGGERS, type SnapshotTrigger } from '../../common/governance/scorecard';
 
 /**
  * Scope rules: admins may request any department (or org). Non-admins are forced to their own
  * employee_profile.department; without one they get the org summary minus escalation details.
  */
-async function resolveScope(p: any, ctx: ActionContext): Promise<{ department: string | null; includeEscalations: boolean }> {
-    if (ctx.isAdmin) return { department: String(p?.department ?? '').trim() || null, includeEscalations: true };
+async function resolveScope(p: any, ctx: ActionContext): Promise<{ department: string | null; includeEscalations: boolean; tenantId: string }> {
+    const tenantId = tenantOf(ctx);
+    if (ctx.isAdmin) return { department: String(p?.department ?? '').trim() || null, includeEscalations: true, tenantId };
     const prof: any = await getProfile(ctx.userId).catch(() => null);
     const dept = String(prof?.department ?? '').trim() || null;
-    return dept ? { department: dept, includeEscalations: true } : { department: null, includeEscalations: false };
+    return dept ? { department: dept, includeEscalations: true, tenantId } : { department: null, includeEscalations: false, tenantId };
 }
 
 const sql = () => getSql() as any;

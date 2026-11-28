@@ -1,7 +1,7 @@
 /**
  * NIST OSCAL helpers: catalog parsing/loading and component-definition export.
  */
-import { randomUUID } from 'crypto';
+import { createHash } from 'crypto';
 
 export interface ParsedControl {
     ref: string;          // AC-2, AC-2(1)
@@ -24,9 +24,36 @@ export const oscalIdToRef = (id: string): string => {
     return base.toUpperCase() + enh.map((e) => `(${e})`).join('');
 };
 
-/** AC-2 -> ac-2 ; AC-2(1) -> ac-2.1 ; SCF refs (IAC-01) -> iac-01 */
-export const refToOscalId = (ref: string): string =>
-    ref.trim().toLowerCase().replace(/\((\w+)\)/g, '.$1').replace(/\s+/g, '-');
+/**
+ * Ref -> valid OSCAL token (control-id): must start with a letter or '_', chars [A-Za-z0-9_.-]; we lowercase.
+ * AC-2 -> ac-2 ; AC-2(1) -> ac-2.1 ; IAC-01 -> iac-01 ; 'Art 39' -> art-39 ; '164.308(a)(1)' -> c-164.308.a.1
+ */
+export const refToOscalId = (ref: string): string => {
+    let s = String(ref ?? '').trim().toLowerCase()
+        .replace(/\(([^)]*)\)/g, '.$1')       // parentheses -> dotted segments
+        .replace(/[\s/,:;]+/g, '-')            // spaces & separators -> '-'
+        .replace(/[^a-z0-9_.-]/g, '')          // drop anything else (§, quotes, non-ASCII)
+        .replace(/-{2,}/g, '-').replace(/\.{2,}/g, '.').replace(/[-.]+$/g, '').replace(/^[-.]+/g, '');
+    if (!s) s = 'unknown';
+    return /^[a-z_]/.test(s) ? s : `c-${s}`;
+};
+
+/** OSCAL TokenDatatype (ASCII subset we emit). */
+export const OSCAL_TOKEN_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
+
+/** RFC 4122 UUID v5 (SHA-1, name-based) — deterministic, no deps. */
+export function uuidv5(name: string, namespace: string = POLICYPAL_UUID_NS): string {
+    const ns = Buffer.from(namespace.replace(/-/g, ''), 'hex');
+    if (ns.length !== 16) throw new Error('invalid namespace uuid');
+    const h = createHash('sha1').update(ns).update(Buffer.from(name, 'utf8')).digest();
+    const b = h.subarray(0, 16);
+    b[6] = (b[6] & 0x0f) | 0x50;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    const x = b.toString('hex');
+    return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
+}
+/** Fixed PolicyPal UUID v5 namespace (arbitrary constant; never change it or exported UUIDs change). */
+export const POLICYPAL_UUID_NS = 'a3f1c0de-5b7e-5c2a-9d41-0e6f3b2c7a19';
 
 const resolveParams = (prose: string, params: Record<string, string>) =>
     prose.replace(/\{\{\s*insert:\s*param,\s*([\w.-]+)\s*\}\}/g, (_m, id) => params[id] ?? `[${id}]`);
@@ -106,6 +133,9 @@ export const NIST_CATALOG_URL =
     'https://raw.githubusercontent.com/usnistgov/oscal-content/main/nist.gov/SP800-53/rev5/json/NIST_SP-800-53_rev5_catalog.json';
 
 // ------------------------- component-definition export -------------------------
+// The export documents POLICY coverage: statements say what our written policies require, they are NOT evidence
+// that controls are implemented. Only approved mappings on in-force, unchanged clauses are exported (the caller's
+// query must filter with countingMapping() from coverage.ts).
 export interface MappingRow {
     frameworkKey: string;
     frameworkName: string;
@@ -116,48 +146,94 @@ export interface MappingRow {
     eid: string;
     documentTitle: string;
     rationale?: string | null;
+    approvedBy?: string | null;
+    approvedAt?: string | Date | null;
+    /** Attribution of the open-source template the policy was instantiated from, if any. */
+    templateAttribution?: string | null;
 }
 
-export function buildComponentDefinition(rows: MappingRow[], opts: { title?: string; sourceUri?: (k: string) => string } = {}) {
-    const now = new Date().toISOString();
+export const PP_NS = 'https://policypal.example/ns/oscal';
+export const SCF_ATTRIBUTION =
+    'Secure Controls Framework (SCF) control identifiers and names are (c) Secure Controls Framework Council, LLC, '
+    + 'licensed under CC BY-ND 4.0 (https://creativecommons.org/licenses/by-nd/4.0/) and reproduced without modification.';
+export const TEMPLATE_ATTRIBUTION =
+    'Policy text instantiated from open-source templates (e.g. JupiterOne security-policy-templates) is licensed under '
+    + 'CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/); adaptations are shared under the same license.';
+export const POLICY_DOC_DISCLAIMER =
+    'Policy documentation only: each statement records that an approved, in-force policy clause addresses the control. '
+    + 'It is not evidence that the control is implemented or operating effectively.';
+
+/** OSCAL StringDatatype forbids leading/trailing whitespace and empty strings. */
+const ostr = (v: unknown, fallback = '-') => {
+    const s = String(v ?? '').replace(/\s+/g, ' ').trim();
+    return s || fallback;
+};
+
+export function buildComponentDefinition(
+    rows: MappingRow[],
+    opts: { title?: string; sourceUri?: (k: string) => string; now?: string } = {},
+) {
+    const now = opts.now ?? new Date().toISOString();
     const bySource = new Map<string, MappingRow[]>();
     for (const r of rows) bySource.set(r.frameworkKey, [...(bySource.get(r.frameworkKey) ?? []), r]);
-    const sourceUri = opts.sourceUri ?? ((k: string) => (k === 'nist-800-53r5' ? NIST_CATALOG_URL : `urn:policypal:framework:${k}`));
-    const controlImplementations = [...bySource.entries()].map(([key, list]) => {
+    const keys = [...bySource.keys()].sort();
+    const sourceUri = opts.sourceUri ?? ((k: string) => (k === 'nist-800-53r5' ? NIST_CATALOG_URL : `urn:policypal:framework:${encodeURIComponent(k)}`));
+    const controlImplementations = keys.map((key) => {
+        const list = bySource.get(key)!;
         const byCtrl = new Map<string, MappingRow[]>();
-        for (const r of list) byCtrl.set(r.controlRef, [...(byCtrl.get(r.controlRef) ?? []), r]);
+        for (const r of list) {
+            const id = refToOscalId(r.controlRef);
+            byCtrl.set(id, [...(byCtrl.get(id) ?? []), r]);
+        }
         return {
-            uuid: randomUUID(),
+            uuid: uuidv5(`control-implementation:${key}`),
             source: sourceUri(key),
-            description: `PolicyPal policy clauses implementing ${list[0].frameworkName}${list[0].frameworkVersion ? ' ' + list[0].frameworkVersion : ''}`,
-            props: [{ name: 'framework', ns: 'https://policypal.example/ns/oscal', value: key }],
-            'implemented-requirements': [...byCtrl.entries()].map(([ref, ms]) => ({
-                uuid: randomUUID(),
-                'control-id': refToOscalId(ref),
-                description: ms.map((m) => `[${m.documentTitle} §${m.eid}] ${m.clauseText}`).join('\n\n'),
-                props: ms.flatMap((m) => [
-                    { name: 'policy-document', ns: 'https://policypal.example/ns/oscal', value: m.documentTitle },
-                    { name: 'clause-eid', ns: 'https://policypal.example/ns/oscal', value: m.eid },
-                    { name: 'clause-id', ns: 'https://policypal.example/ns/oscal', value: m.clauseId },
-                ]),
-                ...(ms.some((m) => m.rationale) ? { remarks: ms.map((m) => m.rationale).filter(Boolean).join('\n') } : {}),
+            description: `Documented policy coverage (policy documentation, not implementation evidence) of ${list[0].frameworkName}${list[0].frameworkVersion ? ' ' + list[0].frameworkVersion : ''} by PolicyPal-managed policy clauses.`,
+            props: [
+                { name: 'framework', ns: PP_NS, value: ostr(key) },
+                { name: 'coverage-basis', ns: PP_NS, value: 'policy-documented' },
+            ],
+            'implemented-requirements': [...byCtrl.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([controlId, ms]) => ({
+                uuid: uuidv5(`implemented-requirement:${key}:${controlId}`),
+                'control-id': controlId,
+                description: ms.map((m) => `Policy states [${ostr(m.documentTitle)} §${ostr(m.eid)}]: ${ostr(m.clauseText, '(no text)')}`).join('\n\n'),
+                props: [
+                    { name: 'implementation-status', ns: PP_NS, value: 'planned' },
+                    { name: 'evidence-type', ns: PP_NS, value: 'policy-documented' },
+                    { name: 'control-ref', ns: PP_NS, value: ostr(ms[0].controlRef) },
+                    ...ms.flatMap((m) => [
+                        { name: 'policy-document', ns: PP_NS, value: ostr(m.documentTitle) },
+                        { name: 'clause-eid', ns: PP_NS, value: ostr(m.eid) },
+                        { name: 'clause-id', ns: PP_NS, value: ostr(m.clauseId) },
+                        ...(m.approvedAt ? [{ name: 'mapping-approved-at', ns: PP_NS, value: ostr(m.approvedAt instanceof Date ? m.approvedAt.toISOString() : m.approvedAt) }] : []),
+                    ]),
+                ],
+                remarks: [POLICY_DOC_DISCLAIMER, ...ms.map((m) => m.rationale).filter(Boolean).map((r) => ostr(r))].join('\n\n'),
             })),
         };
     });
+    const templateAttrs = [...new Set(rows.map((r) => r.templateAttribution).filter(Boolean).map((a) => ostr(a)))].sort();
     return {
         'component-definition': {
-            uuid: randomUUID(),
+            uuid: uuidv5(`component-definition:${keys.join(',') || 'empty'}`),
             metadata: {
-                title: opts.title ?? 'PolicyPal Policy Control Implementations',
+                title: opts.title ?? 'PolicyPal Policy Documentation (control mapping)',
                 'last-modified': now,
                 version: now.slice(0, 10),
                 'oscal-version': '1.1.2',
+                props: [
+                    { name: 'document-type', ns: PP_NS, value: 'policy-documentation' },
+                    { name: 'scf-license', ns: PP_NS, value: 'CC-BY-ND-4.0' },
+                    { name: 'template-license', ns: PP_NS, value: 'CC-BY-SA-4.0' },
+                ],
+                remarks: [POLICY_DOC_DISCLAIMER, SCF_ATTRIBUTION, TEMPLATE_ATTRIBUTION, ...templateAttrs].join('\n\n'),
             },
             components: [{
-                uuid: randomUUID(),
+                uuid: uuidv5('component:policypal-policies'),
                 type: 'policy',
                 title: 'PolicyPal Corporate Policies',
-                description: 'Organizational policy clauses managed in PolicyPal, mapped to control frameworks.',
+                description: 'Organizational policy clauses managed in PolicyPal, mapped to control frameworks. Describes documented policy, not implementation.',
+                props: [{ name: 'coverage-basis', ns: PP_NS, value: 'policy-documented' }],
                 ...(controlImplementations.length ? { 'control-implementations': controlImplementations } : {}),
             }],
         },

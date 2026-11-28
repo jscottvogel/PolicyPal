@@ -76,7 +76,7 @@ describe('SCF XLSX importer', () => {
 });
 
 describe('OSCAL component-definition export', () => {
-    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[45][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
     it('emits required OSCAL 1.1.2 fields', () => {
         const out = buildComponentDefinition([
             { frameworkKey: 'nist-800-53r5', frameworkName: 'NIST SP 800-53 Rev 5', controlRef: 'AC-2(1)', clauseId: 'c1', clauseText: 'Accounts are reviewed.', eid: 'sec_1', documentTitle: 'AUP' },

@@ -43,9 +43,11 @@ export function ControlsTable({ frameworkKey, families = [], gapCount }) {
               <tbody>{list.map((c) => (
                 <tr key={c.id} id={`control-${c.id}`} tabIndex={0} style={{ cursor: 'pointer' }} onClick={() => setOpen(c.id)} onKeyDown={(e) => { if (e.key === 'Enter') setOpen(c.id); }}>
                   <td className="mono">{c.ref}</td><td>{c.title}</td><td className="muted">{c.family}</td>
-                  <td>{c.coverageType === 'direct' ? <Chip tone="green">{c.mappedClauseCount} clause{c.mappedClauseCount === 1 ? '' : 's'}</Chip>
-                    : c.coverageType === 'crosswalk' ? <Chip tone="teal" title="Covered through mapped controls in the crosswalk">via {(c.coveredVia || []).slice(0, 3).join(', ')}{(c.coveredVia || []).length > 3 ? '…' : ''}</Chip>
-                    : <Chip tone="slate">gap</Chip>}</td>
+                  <td>{c.coverageType === 'direct' ? <Chip tone="green">approved · {c.mappedClauseCount} clause{c.mappedClauseCount === 1 ? '' : 's'}</Chip>
+                    : c.coverageType === 'indicative' ? <Chip tone="teal" title="indicative — needs validation">indicative via {(c.coveredVia || []).slice(0, 3).join(', ')}{(c.coveredVia || []).length > 3 ? '…' : ''}</Chip>
+                    : <Chip tone="slate">gap</Chip>}
+                    {c.proposedCount > 0 && <Chip tone="amber">{c.proposedCount} proposed</Chip>}
+                    {c.needsRevalidationCount > 0 && <Chip tone="red">{c.needsRevalidationCount} needs revalidation</Chip>}</td>
                 </tr>
               ))}</tbody>
             </table>
@@ -133,6 +135,52 @@ function MapPanel({ frameworkKey }) {
   );
 }
 
+/** Admin queue: proposed mappings must be approved by someone other than the proposer before they count. */
+function MappingReviewQueue({ onChange }) {
+  const [tab, setTab] = useState('proposed');
+  const list = useApi('governance.listProposedMappings', { status: tab === 'stale' ? 'needs_revalidation' : undefined, limit: 50 });
+  const [msg, setMsg] = useState('');
+  const act = async (m, kind) => {
+    setMsg('');
+    try {
+      await mutate(kind === 'approve' ? 'governance.approveMapping' : 'governance.rejectMapping', { clauseId: m.clauseId, controlId: m.controlId });
+      setMsg(`${kind === 'approve' ? 'Approved' : 'Rejected'} ${m.controlRef}`);
+      list.reload(); onChange?.();
+    } catch (e) { setMsg(`Error: ${e.message}`); }
+  };
+  if (list.error && /forbidden|admin/i.test(list.error.message || '')) return null;
+  return (
+    <div className="panel glass" id="mapping-review-queue">
+      <h2 className="panel-title">Mapping review queue {list.data?.[0]?.totalCount ? <Chip tone="amber">{list.data[0].totalCount}</Chip> : null}</h2>
+      <div className="segmented" role="tablist">
+        {[['proposed', 'Proposed'], ['stale', 'Needs revalidation']].map(([k, l]) => (
+          <button type="button" role="tab" key={k} id={`queue-${k}`} aria-selected={tab === k} className={tab === k ? 'active' : ''} onClick={() => setTab(k)}>{l}</button>
+        ))}
+      </div>
+      {msg && <div className={`banner ${msg.startsWith('Error') ? 'banner-red' : 'banner-green'}`}>{msg}</div>}
+      <AsyncView state={list} emptyTitle="Nothing awaiting review" emptyIcon="✓">
+        {(rows) => (
+          <div className="table-scroll"><table className="table">
+            <thead><tr><th>Control</th><th>Clause</th><th>Method</th><th>Status</th><th /></tr></thead>
+            <tbody>{rows.map((m) => (
+              <tr key={`${m.clauseId}:${m.controlId}`}>
+                <td><span className="mono">{m.controlRef}</span> <span className="muted small">{m.frameworkKey}</span><div className="small">{m.controlTitle}</div></td>
+                <td><div className="small">{m.docTitle} · {m.eid}</div><div className="muted small">{(m.heading ? `${m.heading}: ` : '') + (m.text || '').slice(0, 140)}</div></td>
+                <td><Chip tone="slate">{m.method}</Chip></td>
+                <td><Chip tone={m.status === 'proposed' ? 'amber' : 'red'}>{m.status === 'needs_revalidation' ? 'needs revalidation' : m.status}</Chip></td>
+                <td style={{ whiteSpace: 'nowrap' }}>
+                  <button type="button" id={`approve-${m.clauseId}-${m.controlId}`} className="btn btn-secondary btn-sm" disabled={m.ownProposal} title={m.ownProposal ? 'You proposed this mapping' : ''} onClick={() => act(m, 'approve')}>Approve</button>{' '}
+                  <button type="button" id={`reject-${m.clauseId}-${m.controlId}`} className="btn btn-ghost btn-sm" disabled={m.ownProposal} onClick={() => act(m, 'reject')}>Reject</button>
+                </td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        )}
+      </AsyncView>
+    </div>
+  );
+}
+
 export function ComplianceView() {
   const fws = useApi('governance.listFrameworks', {});
   const [fw, setFw] = useState('');
@@ -154,7 +202,7 @@ export function ComplianceView() {
 
   return (
     <section className="fade-in">
-      <PageHeader title="Compliance" subtitle="Control coverage across SCF, NIST and other frameworks">
+      <PageHeader title="Compliance" subtitle="Policy coverage (documented policy, not implementation) across SCF, NIST and other frameworks">
         <select id="framework-picker" value={fw} onChange={(e) => setFw(e.target.value)} disabled={!fws.data?.length}>
           {!fws.data?.length && <option value="">No frameworks</option>}
           {(fws.data || []).map((f) => <option key={f.id} value={f.key}>{f.name} {f.version ? `(${f.version})` : ''}</option>)}
@@ -166,7 +214,16 @@ export function ComplianceView() {
           <div className="grid-2">
             <div className="panel glass center-col">
               <h2 className="panel-title">Coverage</h2>
-              {cov.loading ? <Loading /> : cov.error ? <ErrorBox error={cov.error} onRetry={cov.reload} /> : cov.data && <Donut covered={cov.data.covered} total={cov.data.total} />}
+              {cov.loading ? <Loading /> : cov.error ? <ErrorBox error={cov.error} onRetry={cov.reload} /> : cov.data && (
+                <>
+                  {cov.data.catalogComplete === false
+                    ? <div className="center-col"><div className="donut-pct">{cov.data.covered}/{cov.data.total}</div><Chip tone="amber">partial catalog — no %</Chip></div>
+                    : <Donut covered={cov.data.covered} total={cov.data.total} />}
+                  <div className="small muted">Direct (approved, in force) policy coverage</div>
+                  {cov.data.indicative > 0 && <div className="small"><Chip tone="teal">+{cov.data.indicative} indicative — needs validation</Chip></div>}
+                  {cov.data.needsRevalidation > 0 && <Chip tone="red">{cov.data.needsRevalidation} needs revalidation</Chip>}
+                </>
+              )}
             </div>
             <div className="panel glass">
               <h2 className="panel-title">By family</h2>
@@ -185,6 +242,7 @@ export function ComplianceView() {
             </div>
           </div>
           <ControlsTable frameworkKey={fw} families={cov.data?.families || []} gapCount={cov.data ? (cov.data.total - cov.data.covered) : null} />
+          <MappingReviewQueue onChange={cov.reload} />
           <MapPanel frameworkKey={fw} />
         </>
       )}

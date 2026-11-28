@@ -119,8 +119,10 @@ export const actions: Record<string, ActionHandler> = {
         const pairs = planClauseMappings(clauses.map((c: any) => ({ clauseId: c.clause_id, heading: c.heading })),
             direct.map((c: any) => ({ controlId: c.control_id, sections: c.sections ?? [] })));
         if (pairs.length) {
-            await sql.query(`INSERT INTO clause_control_map (clause_id, control_id, rationale, mapped_by, source)
-                SELECT u.cl, u.ct, $2, $3, 'suggested' FROM jsonb_to_recordset($1::jsonb) AS u(cl uuid, ct uuid) ON CONFLICT DO NOTHING`,
+            // Template-derived mappings are proposals only (never count until a human approves them).
+            await sql.query(`INSERT INTO clause_control_map (clause_id, control_id, rationale, mapped_by, source, status, method, proposed_by)
+                SELECT u.cl, u.ct, $2, $3, 'suggested', 'proposed', 'template', 'system:template'
+                FROM jsonb_to_recordset($1::jsonb) AS u(cl uuid, ct uuid) ON CONFLICT DO NOTHING`,
                 [JSON.stringify(pairs.map((x) => ({ cl: x.clauseId, ct: x.controlId }))), `Template: ${t.title}`, ctx.email ?? ctx.userId]);
         }
         await sql`INSERT INTO version_event (policy_version_id, event, actor, comment)

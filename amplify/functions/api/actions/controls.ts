@@ -1,6 +1,7 @@
 import { getSql } from '../../common/db';
 import { requireAdmin, type ActionHandler } from '../types';
 import { normalizerFor, looseRefKey, upsertControlText, parseCsv, tableToControls, type ControlText } from '../../common/governance/control-text';
+import { mappingStatusExpr } from '../../common/governance/coverage';
 
 const q = async (text: string, params: any[] = []): Promise<any[]> => {
     const r: any = await getSql().query(text, params);
@@ -60,7 +61,8 @@ export const actions: Record<string, ActionHandler> = {
                 WHERE cv.clause_id IN (SELECT clause_id FROM clause_control_map WHERE control_id = $1)
                 ORDER BY cv.clause_id, (pv.status = 'published') DESC, pv.created_at DESC)
             SELECT m.clause_id AS "clauseId", cl.eid, d.id AS "documentId", d.title AS "docTitle", l.heading, l.text,
-                   m.rationale, m.source
+                   m.rationale, m.source, ${mappingStatusExpr('m')} AS status, m.method, m.proposed_by AS "proposedBy",
+                   m.approved_by AS "approvedBy", m.approved_at AS "approvedAt"
             FROM clause_control_map m JOIN clause cl ON cl.id = m.clause_id JOIN policy_document d ON d.id = cl.document_id
             LEFT JOIN latest l ON l.clause_id = m.clause_id
             WHERE m.control_id = $1 ORDER BY d.title, cl.eid`, [row.id]);

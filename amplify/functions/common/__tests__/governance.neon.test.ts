@@ -38,7 +38,20 @@ describe.skipIf(!url)('governance coverage (Neon)', () => {
         docId = d.id;
         const [c1] = await q(`INSERT INTO clause (document_id,eid) VALUES ($1,'sec_1') RETURNING id`, [docId]);
         const [c2] = await q(`INSERT INTO clause (document_id,eid) VALUES ($1,'sec_2') RETURNING id`, [docId]);
-        await q(`INSERT INTO clause_control_map (clause_id, control_id) VALUES ($1,$2),($3,$4)`, [c1.id, s1, c2.id, e2]);
+        const [c3] = await q(`INSERT INTO clause (document_id,eid) VALUES ($1,'sec_3') RETURNING id`, [docId]);
+        const [c4] = await q(`INSERT INTO clause (document_id,eid) VALUES ($1,'sec_4') RETURNING id`, [docId]);
+        const [pv] = await q(`INSERT INTO policy_version (document_id, version_label, frbr_expression_uri, status, effective_from)
+                              VALUES ($1, '1.0', $2, 'published', current_date - 1) RETURNING id`, [docId, `/akn/test/${tag}/eng@1`]);
+        let ord = 0;
+        for (const [c, h] of [[c1.id, 'h1'], [c2.id, 'h2'], [c3.id, 'h3'], [c4.id, 'h4-new']]) {
+            await q(`INSERT INTO clause_version (clause_id, policy_version_id, ordinal, node_type, text, content_hash, effective_from)
+                     VALUES ($1,$2,$3,'paragraph','text',$4, current_date - 1)`, [c, pv.id, ord++, h]);
+        }
+        // c1->HRS-01 and c2->PS-3 approved & current (count); c3->AT-1 only proposed; c4->SAT-01 approved but clause changed.
+        await q(`INSERT INTO clause_control_map (clause_id, control_id, status, method, proposed_by, approved_by, approved_at, content_hash_at_approval) VALUES
+                 ($1,$2,'approved','manual','p','a',now(),'h1'), ($3,$4,'approved','manual','p','a',now(),'h2'),
+                 ($5,$6,'proposed','ai','p',NULL,NULL,NULL), ($7,$8,'approved','manual','p','a',now(),'h4-old')`,
+            [c1.id, s1, c2.id, e2, c3.id, e3, c4.id, s2]);
     });
 
     afterAll(async () => {
@@ -46,24 +59,28 @@ describe.skipIf(!url)('governance coverage (Neon)', () => {
         await q('DELETE FROM control_framework WHERE key LIKE $1', [`${tag}-%`]);
     });
 
-    it('counts direct and crosswalk coverage with family breakdown', async () => {
+    it('counts approved+current direct coverage; crosswalk is indicative', async () => {
         const r = await computeCoverage(sql as any, `${tag}-ext`);
-        // PS-1 via SCF HRS-01 crosswalk, PS-3 direct; AT-1 gap; enhancement excluded.
+        // PS-3 direct (approved); PS-1 only via SCF HRS-01 crosswalk -> indicative; AT-1 proposed only -> gap.
         expect(r.total).toBe(3);
-        expect(r.covered).toBe(2);
+        expect(r.covered).toBe(1);
+        expect(r.indicative).toBe(1);
+        expect(r.proposed).toBe(1);
         expect(r.families).toEqual([
-            { family: 'Personnel', total: 2, covered: 2 },
-            { family: 'Training', total: 1, covered: 0 },
+            { family: 'Personnel', total: 2, covered: 1, indicative: 1 },
+            { family: 'Training', total: 1, covered: 0, indicative: 0 },
         ]);
-        expect(r.gaps.map((g) => g.ref)).toEqual(['AT-1']);
+        expect(r.gaps.map((g) => [g.ref, g.indicative])).toEqual([['AT-1', false], ['PS-1', true]]);
         const withEnh = await computeCoverage(sql as any, `${tag}-ext`, { includeEnhancements: true });
         expect(withEnh.total).toBe(4);
     });
 
-    it('SCF side: covered directly (HRS-01) but not SAT-01', async () => {
+    it('SCF side: HRS-01 covered; SAT-01 approved but clause changed -> needs revalidation, not covered', async () => {
         const r = await computeCoverage(sql as any, `${tag}-scf`);
         expect(r.covered).toBe(1);
+        expect(r.needsRevalidation).toBe(1);
         expect(r.gaps.map((g) => g.ref)).toEqual(['SAT-01']);
+        expect(r.percent).toBeNull(); // temp framework: catalog_complete defaults to false
     });
 
     it('loadScf is idempotent and creates crosswalks', async () => {

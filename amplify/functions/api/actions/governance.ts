@@ -1,14 +1,32 @@
 import { getSql } from '../../common/db';
 import { generateEmbedding } from '../../common/vector-utils';
-import { requireAdmin, type ActionHandler } from '../types';
-import { computeCoverage } from '../../common/governance/coverage';
+import { requireAdmin, tenantOf, UserError, type ActionHandler, type ActionContext } from '../types';
+import { computeCoverage, countingMapping, staleMapping, mappingStatusExpr, CURRENT_CLAUSE_HASH_SQL, INDICATIVE_LABEL } from '../../common/governance/coverage';
 import { buildComponentDefinition, loadCatalog, parseCatalog, NIST_CATALOG_URL, type MappingRow } from '../../common/governance/oscal';
+import { appendAudit } from '../../common/audit';
 
 const q = async (text: string, params: any[] = []): Promise<any[]> => {
     const r: any = await getSql().query(text, params);
     return Array.isArray(r) ? r : r?.rows ?? [];
 };
 const toVec = (v: number[]) => `[${v.join(',')}]`;
+const who = (ctx: ActionContext) => ctx.email ?? ctx.userId;
+
+/** Load one mapping (for lifecycle actions). */
+async function loadMapping(clauseId: string, controlId: string) {
+    const [m] = await q(`SELECT clause_id, control_id, status, method, proposed_by, mapped_by FROM clause_control_map
+                         WHERE clause_id = $1 AND control_id = $2`, [clauseId, controlId]);
+    if (!m) throw new UserError('Mapping not found');
+    return m;
+}
+
+/** Separation of duties: the approver/rejecter must not be the proposer (compares user id and email). */
+export function assertNotProposer(m: { proposed_by?: string | null; mapped_by?: string | null }, ctx: ActionContext) {
+    const proposer = m.proposed_by ?? m.mapped_by ?? null;
+    if (proposer && (proposer === ctx.userId || (ctx.email && proposer === ctx.email))) {
+        throw new UserError('Forbidden: a mapping cannot be approved or rejected by the person who proposed it');
+    }
+}
 
 /** Latest text of a clause (published preferred, else newest version). */
 const CLAUSE_TEXT_SQL = `
@@ -39,8 +57,9 @@ export async function embedControls(frameworkKeys: string[], limit = 100, filter
 export const actions: Record<string, ActionHandler> = {
     'governance.listFrameworks': async () => {
         const rows = await q(`
-            SELECT f.id, f.key, f.name, f.version, f.source, count(c.id)::int AS "controlCount",
-                   count(DISTINCT m.control_id)::int AS "mappedControlCount"
+            SELECT f.id, f.key, f.name, f.version, f.source, f.catalog_complete AS "catalogComplete", count(DISTINCT c.id)::int AS "controlCount",
+                   count(DISTINCT m.control_id) FILTER (WHERE ${countingMapping('m')})::int AS "mappedControlCount",
+                   count(DISTINCT m.control_id) FILTER (WHERE m.status = 'proposed')::int AS "proposedControlCount"
             FROM control_framework f LEFT JOIN control c ON c.framework_id = f.id
             LEFT JOIN clause_control_map m ON m.control_id = c.id
             GROUP BY f.id ORDER BY (f.key = 'scf') DESC, f.name`);
@@ -54,49 +73,123 @@ export const actions: Record<string, ActionHandler> = {
         const search = (p.search ?? '').trim();
         const family = (p.family ?? '').trim();
         const status = p.status === 'covered' || p.status === 'gaps' ? p.status : 'all';
-        // Same definition as the coverage donut: covered directly, or via an SCF crosswalk (either direction).
-        return q(`
+        // Same definition as the coverage donut: DIRECT = approved+current mapping on this control; crosswalk-only
+        // coverage is 'indicative — needs validation' and is NOT counted as covered.
+        const rows = await q(`
             WITH c AS (
               SELECT c.id, c.ref, c.title, c.family, c.description,
                      (c.metadata->>'parent') IS NOT NULL AS enhancement,
-                     (SELECT count(*)::int FROM clause_control_map m WHERE m.control_id = c.id) AS direct,
+                     (SELECT count(*)::int FROM clause_control_map m WHERE m.control_id = c.id AND ${countingMapping('m')}) AS direct,
+                     (SELECT count(*)::int FROM clause_control_map m WHERE m.control_id = c.id AND m.status = 'proposed') AS proposed,
+                     (SELECT count(*)::int FROM clause_control_map m WHERE m.control_id = c.id AND ${staleMapping('m')}) AS stale,
                      (SELECT array_agg(DISTINCT oc.ref ORDER BY oc.ref) FROM control_crosswalk x
                         JOIN control oc ON oc.id = CASE WHEN x.ext_control_id = c.id THEN x.scf_control_id ELSE x.ext_control_id END
                         WHERE (x.ext_control_id = c.id OR x.scf_control_id = c.id)
-                          AND EXISTS (SELECT 1 FROM clause_control_map m WHERE m.control_id = oc.id)) AS via
+                          AND EXISTS (SELECT 1 FROM clause_control_map m WHERE m.control_id = oc.id AND ${countingMapping('m')})) AS via
               FROM control c JOIN control_framework f ON f.id = c.framework_id
               WHERE f.key = $1 AND ($2 = '' OR c.ref ILIKE '%' || $2 || '%' OR c.title ILIKE '%' || $2 || '%'
                                     OR c.family ILIKE '%' || $2 || '%' OR c.description ILIKE '%' || $2 || '%')
                 AND ($5 = '' OR COALESCE(c.family, 'Other') = $5))
             SELECT c.id, c.ref, c.title, c.family, c.description, c.enhancement,
-                   c.direct AS "mappedClauseCount", COALESCE(c.via, '{}') AS "coveredVia",
-                   (c.direct > 0 OR c.via IS NOT NULL) AS covered,
-                   CASE WHEN c.direct > 0 THEN 'direct' WHEN c.via IS NOT NULL THEN 'crosswalk' ELSE 'none' END AS "coverageType",
+                   c.direct AS "mappedClauseCount", c.proposed AS "proposedCount", c.stale AS "needsRevalidationCount",
+                   COALESCE(c.via, '{}') AS "coveredVia",
+                   (c.direct > 0) AS covered,
+                   CASE WHEN c.direct > 0 THEN 'direct' WHEN c.via IS NOT NULL THEN 'indicative' ELSE 'none' END AS "coverageType",
                    count(*) OVER ()::int AS "totalCount"
             FROM c
-            WHERE ($6 = 'all' OR ($6 = 'covered') = (c.direct > 0 OR c.via IS NOT NULL))
+            WHERE ($6 = 'all' OR ($6 = 'covered') = (c.direct > 0))
               AND ($7::boolean OR NOT c.enhancement)
             ORDER BY c.family NULLS LAST, regexp_replace(c.ref, '\\d+', '', 'g'),
                      (substring(c.ref from '\\d+'))::int NULLS FIRST, c.ref
             LIMIT $3 OFFSET $4`, [p.frameworkKey, search, limit, offset, family, status, !!p.includeEnhancements]);
+        return rows.map((r) => (r.coverageType === 'indicative' ? { ...r, indicativeLabel: INDICATIVE_LABEL } : r));
     },
 
+    /** Create/update a mapping. Always (re)enters the review queue as status 'proposed'. */
     'governance.mapClause': async (p, ctx) => {
         requireAdmin(ctx);
         if (!p?.clauseId || !p?.controlId) throw new Error('clauseId and controlId required');
-        await q(`INSERT INTO clause_control_map (clause_id, control_id, rationale, mapped_by, source)
-                 VALUES ($1, $2, $3, $4, $5)
+        const fromSuggestion = p.source === 'suggested' || p.method === 'ai';
+        const method = fromSuggestion ? 'ai' : 'manual';
+        const confidence = Number.isFinite(Number(p.confidence)) && p.confidence != null ? Number(p.confidence) : null;
+        await q(`INSERT INTO clause_control_map (clause_id, control_id, rationale, mapped_by, source, status, method, proposed_by, confidence)
+                 VALUES ($1, $2, $3, $4, $5, 'proposed', $6, $7, $8)
                  ON CONFLICT (clause_id, control_id) DO UPDATE SET rationale = COALESCE(EXCLUDED.rationale, clause_control_map.rationale),
-                   mapped_by = EXCLUDED.mapped_by, source = EXCLUDED.source`,
-            [p.clauseId, p.controlId, p.rationale ?? null, ctx.email ?? ctx.userId, p.source === 'suggested' ? 'suggested' : 'manual']);
-        return {};
+                   mapped_by = EXCLUDED.mapped_by, source = EXCLUDED.source, status = 'proposed', method = EXCLUDED.method,
+                   proposed_by = EXCLUDED.proposed_by, confidence = EXCLUDED.confidence,
+                   approved_by = NULL, approved_at = NULL, content_hash_at_approval = NULL`,
+            [p.clauseId, p.controlId, p.rationale ?? null, who(ctx), fromSuggestion ? 'suggested' : 'manual', method, ctx.userId, confidence]);
+        await appendAudit(getSql(), { tenantId: tenantOf(ctx), actor: ctx.userId, action: 'mapping.created', entityType: 'mapping',
+            entityId: `${p.clauseId}:${p.controlId}`, data: { clauseId: p.clauseId, controlId: p.controlId, method, rationale: p.rationale ?? null } });
+        return { status: 'proposed', method };
     },
 
     'governance.unmapClause': async (p, ctx) => {
         requireAdmin(ctx);
         if (!p?.clauseId || !p?.controlId) throw new Error('clauseId and controlId required');
-        await q('DELETE FROM clause_control_map WHERE clause_id = $1 AND control_id = $2', [p.clauseId, p.controlId]);
+        const del = await q('DELETE FROM clause_control_map WHERE clause_id = $1 AND control_id = $2 RETURNING status, method, proposed_by', [p.clauseId, p.controlId]);
+        if (del.length) {
+            await appendAudit(getSql(), { tenantId: tenantOf(ctx), actor: ctx.userId, action: 'mapping.deleted', entityType: 'mapping',
+                entityId: `${p.clauseId}:${p.controlId}`, data: { clauseId: p.clauseId, controlId: p.controlId, previous: del[0] } });
+        }
         return {};
+    },
+
+    /** Review queue: proposed mappings (oldest first), with clause + control context. */
+    'governance.listProposedMappings': async (p, ctx) => {
+        requireAdmin(ctx);
+        const limit = Math.min(Math.max(Number(p?.limit) || 50, 1), 200);
+        const offset = Math.max(Number(p?.offset) || 0, 0);
+        const statuses = p?.status === 'needs_revalidation' ? null : ['proposed'];
+        return q(`
+            WITH latest AS (
+                SELECT DISTINCT ON (cv.clause_id) cv.clause_id, cv.heading, cv.text
+                FROM clause_version cv JOIN policy_version pv ON pv.id = cv.policy_version_id
+                ORDER BY cv.clause_id, (pv.status = 'published') DESC, pv.created_at DESC)
+            SELECT m.clause_id AS "clauseId", m.control_id AS "controlId", ${mappingStatusExpr('m')} AS status, m.method,
+                   m.proposed_by AS "proposedBy", m.created_at AS "createdAt", m.confidence, m.rationale,
+                   c.ref AS "controlRef", c.title AS "controlTitle", f.key AS "frameworkKey",
+                   d.id AS "documentId", d.title AS "docTitle", cl.eid, l.heading, l.text,
+                   (m.proposed_by IS NOT NULL AND (m.proposed_by = $3 OR m.proposed_by = $4)) AS "ownProposal",
+                   count(*) OVER ()::int AS "totalCount"
+            FROM clause_control_map m JOIN control c ON c.id = m.control_id JOIN control_framework f ON f.id = c.framework_id
+            JOIN clause cl ON cl.id = m.clause_id JOIN policy_document d ON d.id = cl.document_id
+            LEFT JOIN latest l ON l.clause_id = m.clause_id
+            WHERE ${statuses ? `m.status = 'proposed'` : staleMapping('m')}
+            ORDER BY m.created_at, d.title, cl.eid
+            LIMIT $1 OFFSET $2`, [limit, offset, ctx.userId, ctx.email ?? '']);
+    },
+
+    /** Approve a proposed (or needs-revalidation) mapping. Approver must differ from proposer. */
+    'governance.approveMapping': async (p, ctx) => {
+        requireAdmin(ctx);
+        if (!p?.clauseId || !p?.controlId) throw new UserError('clauseId and controlId required');
+        const m = await loadMapping(p.clauseId, p.controlId);
+        assertNotProposer(m, ctx);
+        const [h] = await q(CURRENT_CLAUSE_HASH_SQL, [p.clauseId]);
+        if (!h?.content_hash) throw new UserError('Clause has no versions to approve against');
+        const [row] = await q(`UPDATE clause_control_map SET status = 'approved', approved_by = $3, approved_at = now(),
+                                  content_hash_at_approval = $4
+                               WHERE clause_id = $1 AND control_id = $2 RETURNING approved_at`,
+            [p.clauseId, p.controlId, ctx.userId, h.content_hash]);
+        await appendAudit(getSql(), { tenantId: tenantOf(ctx), actor: ctx.userId, action: 'mapping.approved', entityType: 'mapping',
+            entityId: `${p.clauseId}:${p.controlId}`,
+            data: { clauseId: p.clauseId, controlId: p.controlId, previousStatus: m.status, method: m.method, proposedBy: m.proposed_by, contentHash: h.content_hash, comment: p.comment ?? null } });
+        return { status: 'approved', approvedBy: ctx.userId, approvedAt: row?.approved_at ?? null, contentHashAtApproval: h.content_hash };
+    },
+
+    /** Reject a mapping (kept for history; never counts). Rejecter must differ from proposer. */
+    'governance.rejectMapping': async (p, ctx) => {
+        requireAdmin(ctx);
+        if (!p?.clauseId || !p?.controlId) throw new UserError('clauseId and controlId required');
+        const m = await loadMapping(p.clauseId, p.controlId);
+        assertNotProposer(m, ctx);
+        await q(`UPDATE clause_control_map SET status = 'rejected', approved_by = NULL, approved_at = NULL, content_hash_at_approval = NULL
+                 WHERE clause_id = $1 AND control_id = $2`, [p.clauseId, p.controlId]);
+        await appendAudit(getSql(), { tenantId: tenantOf(ctx), actor: ctx.userId, action: 'mapping.rejected', entityType: 'mapping',
+            entityId: `${p.clauseId}:${p.controlId}`,
+            data: { clauseId: p.clauseId, controlId: p.controlId, previousStatus: m.status, method: m.method, proposedBy: m.proposed_by, reason: p.reason ?? null } });
+        return { status: 'rejected' };
     },
 
     'governance.suggestMappings': async (p) => {
@@ -144,22 +237,25 @@ export const actions: Record<string, ActionHandler> = {
         return computeCoverage(getSql() as any, p.frameworkKey, { includeEnhancements: !!p.includeEnhancements, gapLimit: p.gapLimit });
     },
 
+    /** OSCAL component-definition of DOCUMENTED POLICY coverage: approved + in-force + unchanged mappings only. */
     'governance.exportOscal': async (p) => {
         const keys: string[] | null = p?.frameworkKey ? [p.frameworkKey] : null;
         const rows = await q(`
-            WITH latest AS (
+            WITH inforce AS (
                 SELECT DISTINCT ON (cv.clause_id) cv.clause_id, cv.text, cv.heading
-                FROM clause_version cv JOIN policy_version pv ON pv.id = cv.policy_version_id
-                ORDER BY cv.clause_id, (pv.status = 'published') DESC, pv.created_at DESC)
+                FROM clauses_as_of(current_date) cv
+                ORDER BY cv.clause_id, cv.effective_from DESC NULLS LAST)
             SELECT f.key AS "frameworkKey", f.name AS "frameworkName", f.version AS "frameworkVersion", c.ref AS "controlRef",
-                   cl.id AS "clauseId", coalesce(l.heading || ': ', '') || l.text AS "clauseText", cl.eid, d.title AS "documentTitle", m.rationale
+                   cl.id AS "clauseId", coalesce(l.heading || ': ', '') || l.text AS "clauseText", cl.eid, d.title AS "documentTitle", m.rationale,
+                   m.approved_by AS "approvedBy", m.approved_at AS "approvedAt", t.attribution AS "templateAttribution"
             FROM clause_control_map m JOIN control c ON c.id = m.control_id JOIN control_framework f ON f.id = c.framework_id
             JOIN clause cl ON cl.id = m.clause_id JOIN policy_document d ON d.id = cl.document_id
-            JOIN latest l ON l.clause_id = cl.id
-            WHERE ($1::text[] IS NULL OR f.key = ANY($1))
+            JOIN inforce l ON l.clause_id = cl.id
+            LEFT JOIN policy_template t ON t.id = d.template_id
+            WHERE ($1::text[] IS NULL OR f.key = ANY($1)) AND ${countingMapping('m')}
             ORDER BY f.key, c.ref, d.title, cl.eid`, [keys]);
         const json = buildComponentDefinition(rows as MappingRow[]);
-        return { json, implementedRequirements: rows.length };
+        return { json, implementedRequirements: rows.length, basis: 'policy-documented' };
     },
 
     'governance.importOscalCatalog': async (p, ctx) => {

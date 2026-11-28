@@ -44,20 +44,22 @@ describe('scorecardToCsv', () => {
     const sc: Scorecard = {
         scope: 'dept:HR', department: 'HR', generatedAt: '2026-01-01T00:00:00Z', overallScore: 61.2,
         scoreBreakdown: computeScore(base), previous: null,
-        frameworks: [{ key: 'scf', name: 'Secure Controls Framework', total: 10, covered: 5, percent: 50, trend: 2.5 },
-            { key: 'iso', name: 'ISO, "27001"', total: 10, covered: 3, percent: 30, trend: null }],
+        frameworks: [{ key: 'scf', name: 'Secure Controls Framework', total: 10, covered: 5, percent: 50, trend: 2.5, indicative: 2, needsRevalidation: 1, note: null },
+            { key: 'iso', name: 'ISO, "27001"', total: 10, covered: 3, percent: null, trend: null, indicative: 0, needsRevalidation: 0, note: 'partial catalog' }],
         policies: { documents: 4, published: 4, drafts: 1, inReview: 0, overdueReview: 1, lastPublished: null },
         conflicts: { open: 3, contradictions: 1 }, escalations: null,
         answerQuality: { questions30d: 10, avgConfidence: 0.8, escalationRate: 0.1, supportedRatioAvg: 0.9 },
         topGaps: [{ ref: 'GOV-04', title: 'Publishing docs', family: 'Gov', leverage: 92, frameworks: ['iso', 'nist'] }],
         mappings: { clausesMapped: 2, totalClauses: 20 },
+        warnings: [{ code: 'self_approval_enabled', message: 'Self-approval is allowed: separation of duties is weakened' }],
     };
     const csv = scorecardToCsv(sc);
     const lines = csv.trim().split('\n');
 
     it('has one row per framework with escaping', () => {
-        expect(lines).toContain('scf,Secure Controls Framework,10,5,50,2.5');
-        expect(lines).toContain('iso,"ISO, ""27001""",10,3,30,');
+        expect(lines).toContain('scf,Secure Controls Framework,10,5,50,2.5,2,1,');
+        expect(lines).toContain('iso,"ISO, ""27001""",10,3,,,0,0,partial catalog');
+        expect(lines).toContain('Warning,self_approval_enabled,Self-approval is allowed: separation of duties is weakened');
     });
     it('includes summary sections and gaps, omits hidden escalations', () => {
         expect(lines).toContain('Scope,Department: HR');
