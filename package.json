@@ -12,6 +12,7 @@
     "test:coverage": "vitest run --coverage",
     "e2e": "playwright test",
     "db:migrate": "tsx --env-file=.env.local scripts/db-migrate.ts",
+    "db:migrate:prod": "tsx --env-file=.env.production.local scripts/db-migrate.ts",
     "db:test": "tsx --env-file=.env.local scripts/test-neon.ts"
   },
   "dependencies": {

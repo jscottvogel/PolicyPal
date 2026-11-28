@@ -33,6 +33,6 @@ check "escalations.auditLog" "$(api escalations.auditLog '{"limit":3}')" '"ok":t
 check "rules.evaluate" "$(api rules.evaluate '{"facts":{"jurisdiction":"US-CA","hoursWorked":9.5,"tenureMonths":36,"remoteDaysPerWeek":3}}')" 'overtime'
 check "lifecycle.listConflicts" "$(api lifecycle.listConflicts '{}')" '"ok":true'
 
-Q="$Q" npx tsx --env-file=.env.local scripts/verify-audit.ts >/tmp/pp-audit.txt 2>&1; A=$(cat /tmp/pp-audit.txt)
+Q="$Q" npx tsx --env-file=${E2E_ENV_FILE:-.env.production.local} scripts/verify-audit.ts >/tmp/pp-audit.txt 2>&1; A=$(cat /tmp/pp-audit.txt)
 check "chat audit row in Neon" "$A" 'PASS'
 echo "RESULT: $pass passed, $fail failed"
