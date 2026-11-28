@@ -11,10 +11,10 @@ check() { local b; b=$(echo "$2" | jq -r 'if type=="string" then . else tojson e
 
 invoke() { # fn payload
   aws lambda invoke --function-name "$1" --cli-binary-format raw-in-base64-out --payload "$2" /tmp/pp-out.json >/dev/null; cat /tmp/pp-out.json; }
-api() { invoke "$API" "{\"arguments\":{\"action\":\"$1\",\"payload\":$(jq -Rn --arg p "$2" '$p')},\"identity\":{\"sub\":\"e2e-admin\",\"groups\":[\"Admin\"]}}"; }
+api() { invoke "$API" "{\"arguments\":{\"action\":\"$1\",\"payload\":$(jq -Rn --arg p "$2" '$p')},\"identity\":{\"sub\":\"e2e-admin\",\"groups\":[\"Admins\"]}}"; }
 
 Q="E2E-$(date +%s): What happens to unused vacation hours at year end?"
-OUT=$(invoke "$CHAT" "{\"arguments\":{\"message\":\"$Q\"},\"identity\":{\"sub\":\"e2e-lambda-test\",\"groups\":[\"Admin\"]}}")
+OUT=$(invoke "$CHAT" "{\"arguments\":{\"message\":\"$Q\"},\"identity\":{\"sub\":\"e2e-lambda-test\",\"groups\":[\"Admins\"]}}")
 echo "chat: $(echo "$OUT" | head -c 500)"
 check "chat answers with clause citations" "$OUT" '"clauseId":"'
 check "chat returns confidence" "$OUT" '"confidence":'
