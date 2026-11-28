@@ -52,7 +52,7 @@ async function notify(id: string, t: CreateTicketInput): Promise<void> {
 export interface Identity { userId: string; email?: string | null; groups?: string[] }
 
 export const roleFromGroups = (groups: string[] = []) =>
-    groups.some((g) => /^admins?$/i.test(g)) ? 'Admin' : groups.some((g) => /^hr$/i.test(g)) ? 'HR' : 'Employee';
+    groups.some((g) => /^admins?$/i.test(g)) ? 'Admin' : groups.some((g) => /^(hr|hradmins)$/i.test(g)) ? 'HR' : 'Employee';
 
 const rowToProfile = (r: Record<string, any>): Profile & Record<string, any> => ({
     userId: r.user_id,
@@ -62,6 +62,10 @@ const rowToProfile = (r: Record<string, any>): Profile & Record<string, any> => 
     jurisdiction: r.jurisdiction,
     hireDate: r.hire_date ? (r.hire_date instanceof Date ? r.hire_date.toISOString().slice(0, 10) : String(r.hire_date).slice(0, 10)) : null,
     attributes: r.attributes ?? {},
+    displayName: r.display_name ?? null,
+    notificationPrefs: r.notification_prefs ?? {},
+    source: r.source ?? 'manual',
+    updatedBy: r.updated_by ?? null,
     updatedAt: r.updated_at,
 });
 
@@ -82,11 +86,13 @@ export async function ensureProfile(id: Identity) {
     return rowToProfile(rows[0]);
 }
 
-export async function upsertProfile(userId: string, p: { email?: string | null; role?: string | null; department?: string | null; jurisdiction?: string | null; hireDate?: string | null; attributes?: unknown }) {
+export async function upsertProfile(userId: string, p: { email?: string | null; role?: string | null; department?: string | null; jurisdiction?: string | null; hireDate?: string | null; attributes?: unknown;
+    displayName?: string | null; notificationPrefs?: unknown; source?: 'manual' | 'sync'; updatedBy?: string | null }) {
     const rows = await getSql()`
-        INSERT INTO employee_profile (user_id, email, role, department, jurisdiction, hire_date, attributes, updated_at)
+        INSERT INTO employee_profile (user_id, email, role, department, jurisdiction, hire_date, attributes, display_name, notification_prefs, source, updated_by, updated_at)
         VALUES (${userId}, ${p.email ?? null}, ${p.role ?? 'Employee'}, ${p.department ?? null},
-                ${p.jurisdiction ?? null}, ${p.hireDate ?? null}, ${JSON.stringify(p.attributes ?? {})}::jsonb, now())
+                ${p.jurisdiction ?? null}, ${p.hireDate ?? null}, ${JSON.stringify(p.attributes ?? {})}::jsonb,
+                ${p.displayName ?? null}, ${JSON.stringify(p.notificationPrefs ?? {})}::jsonb, ${p.source ?? 'manual'}, ${p.updatedBy ?? null}, now())
         ON CONFLICT (user_id) DO UPDATE SET
             email        = COALESCE(EXCLUDED.email, employee_profile.email),
             role         = COALESCE(${p.role ?? null}, employee_profile.role),
@@ -94,6 +100,10 @@ export async function upsertProfile(userId: string, p: { email?: string | null; 
             jurisdiction = COALESCE(${p.jurisdiction ?? null}, employee_profile.jurisdiction),
             hire_date    = COALESCE(${p.hireDate ?? null}::date, employee_profile.hire_date),
             attributes   = CASE WHEN ${p.attributes === undefined} THEN employee_profile.attributes ELSE EXCLUDED.attributes END,
+            display_name = COALESCE(${p.displayName ?? null}, employee_profile.display_name),
+            notification_prefs = CASE WHEN ${p.notificationPrefs === undefined} THEN employee_profile.notification_prefs ELSE EXCLUDED.notification_prefs END,
+            source       = CASE WHEN ${p.source === undefined} THEN employee_profile.source ELSE EXCLUDED.source END,
+            updated_by   = COALESCE(${p.updatedBy ?? null}, employee_profile.updated_by),
             updated_at   = now()
         RETURNING *`;
     return rowToProfile(rows[0]);

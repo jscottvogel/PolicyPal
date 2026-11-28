@@ -1,43 +1,88 @@
-import type { ActionHandler } from '../types';
+import { isHrAdmin, UserError, type ActionContext, type ActionHandler } from '../types';
 import { ensureProfile, upsertProfile } from '../../common/escalation';
-import { isPrivileged } from './escalations';
 
 const ROLES = ['Employee', 'Manager', 'HR', 'Admin'];
 
+/** ABAC-relevant fields: drive which clauses a user may read, so only HR admins may set them. */
+export const HR_ONLY_FIELDS = ['role', 'department', 'jurisdiction', 'hireDate', 'attributes'] as const;
+/** Fields an employee may change on their own profile. */
+export const SELF_FIELDS = ['displayName', 'notificationPrefs'] as const;
+
+const has = (p: any, k: string) => p != null && Object.prototype.hasOwnProperty.call(p, k) && p[k] !== undefined && p[k] !== null && p[k] !== '';
+
+const displayFields = (p: any) => {
+    const out: { displayName?: string | null; notificationPrefs?: unknown } = {};
+    if (has(p, 'displayName')) out.displayName = String(p.displayName).trim().slice(0, 120) || null;
+    if (p?.notificationPrefs !== undefined) {
+        if (typeof p.notificationPrefs !== 'object' || Array.isArray(p.notificationPrefs)) throw new UserError('invalid notificationPrefs');
+        out.notificationPrefs = p.notificationPrefs;
+    }
+    return out;
+};
+
+/** HR admin update of any user's ABAC fields (+ display fields). */
+async function adminUpdate(p: any, ctx: ActionContext) {
+    if (!isHrAdmin(ctx)) throw new UserError('Forbidden: HR admin only');
+    const userId = String(p?.userId ?? '').trim();
+    if (!userId) throw new UserError('userId is required');
+    let role: string | null = null;
+    if (has(p, 'role')) {
+        role = ROLES.find((r) => r.toLowerCase() === String(p.role).toLowerCase()) ?? null;
+        if (!role) throw new UserError(`invalid role: ${p.role}`);
+    }
+    if (has(p, 'hireDate') && isNaN(new Date(p.hireDate).getTime())) throw new UserError('invalid hireDate');
+    if (p?.attributes !== undefined && (typeof p.attributes !== 'object' || Array.isArray(p.attributes) || p.attributes === null)) throw new UserError('invalid attributes');
+    const source = p?.source === 'sync' ? 'sync' : 'manual';
+    return upsertProfile(userId, {
+        email: userId === ctx.userId ? ctx.email ?? null : null,
+        role,
+        department: has(p, 'department') ? String(p.department) : null,
+        jurisdiction: has(p, 'jurisdiction') ? String(p.jurisdiction).toUpperCase() : null,
+        hireDate: has(p, 'hireDate') ? p.hireDate : null,
+        attributes: p?.attributes,
+        ...displayFields(p),
+        source,
+        updatedBy: ctx.email ?? ctx.userId,
+    });
+}
+
 export const actions: Record<string, ActionHandler> = {
-    /** Own profile (auto-created); HR/Admin may pass userId. */
+    /** Own profile (auto-created); HR admins may pass userId. */
     'profile.get': async (payload, ctx) => {
         const target = payload?.userId && payload.userId !== ctx.userId ? payload.userId : null;
         if (target) {
-            if (!(await isPrivileged(ctx))) throw new Error('Forbidden: HR/Admin only');
+            if (!isHrAdmin(ctx)) throw new UserError('Forbidden: HR/Admin only');
             return ensureProfile({ userId: target });
         }
-        return ensureProfile({ userId: ctx.userId, email: ctx.email, groups: ctx.groups });
+        const p = await ensureProfile({ userId: ctx.userId, email: ctx.email, groups: ctx.groups });
+        return { ...p, canEditAccessFields: isHrAdmin(ctx) };
     },
 
-    /** Self-service edits department/jurisdiction/hireDate; role changes (or other users) need HR/Admin. */
+    /**
+     * Self-service: only display preferences (displayName, notificationPrefs).
+     * Department / jurisdiction / hireDate / attributes / role are HR-admin only (they drive ABAC);
+     * an HR admin calling upsert is treated as adminUpdate.
+     */
     'profile.upsert': async (payload, ctx) => {
         const p = payload ?? {};
-        const userId: string = p.userId || ctx.userId;
-        const priv = await isPrivileged(ctx);
-        if (userId !== ctx.userId && !priv) throw new Error('Forbidden: HR/Admin only');
-        let role: string | null = p.role ?? null;
-        if (role) {
-            role = ROLES.find((r) => r.toLowerCase() === String(role).toLowerCase()) ?? null;
-            if (!role) throw new Error(`invalid role: ${p.role}`);
-            if (!priv) {
-                const current = await ensureProfile({ userId: ctx.userId, email: ctx.email, groups: ctx.groups });
-                if ((current.role ?? 'Employee') !== role) throw new Error('Forbidden: only HR/Admin can change roles');
-            }
+        if (isHrAdmin(ctx)) return adminUpdate({ ...p, userId: p.userId || ctx.userId }, ctx);
+        if (p.userId && p.userId !== ctx.userId) throw new UserError('Forbidden: HR/Admin only');
+        const blocked = HR_ONLY_FIELDS.filter((k) => has(p, k));
+        if (blocked.length) {
+            // Allow round-tripping unchanged values (e.g. the profile form re-sending current data).
+            const cur: any = await ensureProfile({ userId: ctx.userId, email: ctx.email, groups: ctx.groups });
+            const same = (k: string) => {
+                if (k === 'attributes') return JSON.stringify(p.attributes ?? {}) === JSON.stringify(cur.attributes ?? {});
+                if (k === 'role') return String(p.role).toLowerCase() === String(cur.role ?? 'Employee').toLowerCase();
+                if (k === 'jurisdiction') return String(p.jurisdiction).toUpperCase() === String(cur.jurisdiction ?? '').toUpperCase();
+                if (k === 'hireDate') return String(p.hireDate).slice(0, 10) === String(cur.hireDate ?? '');
+                return String(p[k]) === String(cur[k] ?? '');
+            };
+            const changed = blocked.filter((k) => !same(k));
+            if (changed.length) throw new UserError(`Forbidden: only HR admins can change ${changed.join(', ')}`);
         }
-        if (p.hireDate && isNaN(new Date(p.hireDate).getTime())) throw new Error('invalid hireDate');
-        return upsertProfile(userId, {
-            email: userId === ctx.userId ? ctx.email ?? null : null,
-            role,
-            department: p.department ?? null,
-            jurisdiction: p.jurisdiction ? String(p.jurisdiction).toUpperCase() : null,
-            hireDate: p.hireDate ?? null,
-            attributes: p.attributes,
-        });
+        return upsertProfile(ctx.userId, { email: ctx.email ?? null, ...displayFields(p), updatedBy: ctx.email ?? ctx.userId });
     },
+
+    'profile.adminUpdate': adminUpdate,
 };

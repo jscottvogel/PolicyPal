@@ -1,12 +1,14 @@
 /** Review settings: compliance areas, reviewers (in-app table), approval chains, routing options, per-policy overrides. */
 import { getSql } from '../../common/db';
-import { requireAdmin, type ActionHandler } from '../types';
-import { TIERS, validateStages, analyzeVersion, type Tier } from '../../common/lifecycle/review-routing';
+import { requireAdmin, requireAuth, requireHrAdmin, UserError, type ActionHandler } from '../types';
+import { TIERS, validateStages, analyzeVersion, reviewerStatus, type Tier } from '../../common/lifecycle/review-routing';
 
 const KEY = /^[a-z][a-z0-9_-]{1,39}$/;
 const strArr = (v: unknown) => (Array.isArray(v) ? v : String(v ?? '').split(',')).map((s) => String(s).trim()).filter(Boolean);
-const SETTING_KEYS = new Set(['critical_area_threshold', 'auto_publish', 'ai_draft_extra_stages', 'tone_threshold', 'review_overdue_days', 'tone_sweep_cap']);
-const NUMERIC: Record<string, [number, number]> = { tone_threshold: [0, 100], review_overdue_days: [30, 1825], tone_sweep_cap: [0, 200] };
+const SETTING_KEYS = new Set(['critical_area_threshold', 'auto_publish', 'ai_draft_extra_stages', 'tone_threshold', 'review_overdue_days', 'tone_sweep_cap', 'qa_retention_days']);
+/** Settings HR admins (not only Admins) may change. */
+const HR_SETTING_KEYS = new Set(['qa_retention_days']);
+const NUMERIC: Record<string, [number, number]> = { tone_threshold: [0, 100], review_overdue_days: [30, 1825], tone_sweep_cap: [0, 200], qa_retention_days: [1, 3650] };
 
 export const actions: Record<string, ActionHandler> = {
     /** Everything the Settings page needs in one call. */
@@ -24,7 +26,10 @@ export const actions: Record<string, ActionHandler> = {
         return { areas, reviewers, chains, settings: Object.fromEntries(settings.map((s: any) => [s.key, s.value])), people, tiers: TIERS };
     },
 
-    'settings.listAreas': async () => getSql()`SELECT key, name, scf_domains AS "scfDomains", frameworks, high_risk AS "highRisk", enabled FROM compliance_area ORDER BY sort, key`,
+    'settings.listAreas': async (_p, ctx) => {
+        requireAuth(ctx);
+        return getSql()`SELECT key, name, scf_domains AS "scfDomains", frameworks, high_risk AS "highRisk", enabled FROM compliance_area ORDER BY sort, key`;
+    },
 
     'settings.upsertArea': async (p, ctx) => {
         requireAdmin(ctx);
@@ -83,11 +88,11 @@ export const actions: Record<string, ActionHandler> = {
     },
 
     'settings.set': async (p, ctx) => {
-        requireAdmin(ctx);
-        if (!SETTING_KEYS.has(p?.key)) throw new Error(`Unknown setting ${p?.key}`);
+        if (HR_SETTING_KEYS.has(p?.key)) requireHrAdmin(ctx); else requireAdmin(ctx);
+        if (!SETTING_KEYS.has(p?.key)) throw new UserError(`Unknown setting ${p?.key}`);
         if (NUMERIC[p.key]) {
             const n = Number(p.value), [lo, hi] = NUMERIC[p.key];
-            if (!Number.isFinite(n) || n < lo || n > hi) throw new Error(`${p.key} must be between ${lo} and ${hi}`);
+            if (!Number.isFinite(n) || n < lo || n > hi) throw new UserError(`${p.key} must be between ${lo} and ${hi}`);
         }
         if (p.key === 'ai_draft_extra_stages' && p.value === false) {
             // AI drafts always get Tone & Style + Legal stages; turning that off is an admin decision on the record.
@@ -103,8 +108,11 @@ export const actions: Record<string, ActionHandler> = {
     },
 
     /** Policy-level routing info: system sensitivity, admin override, owner, areas. */
-    'settings.getPolicyRouting': async (p) => {
-        if (!p?.documentId) throw new Error('documentId required');
+    'settings.getPolicyRouting': async (p, ctx) => {
+        requireAuth(ctx);
+        if (!p?.documentId) throw new UserError('documentId required');
+        if (!ctx.isAdmin && !(await reviewerStatus(getSql(), { userId: ctx.userId, email: ctx.email })).isReviewer)
+            throw new UserError('Forbidden: admins and reviewers only');
         const [d] = await getSql()`SELECT id, title, sensitivity, sensitivity_override AS "sensitivityOverride", sensitivity_reason AS "sensitivityReason",
                                           owner_id AS "ownerId", owner, areas FROM policy_document WHERE id = ${p.documentId}`;
         return d ?? null;
@@ -135,5 +143,12 @@ export const actions: Record<string, ActionHandler> = {
         requireAdmin(ctx);
         if (!p?.versionId) throw new Error('versionId required');
         return analyzeVersion(getSql(), p.versionId);
+    },
+
+    /** HR admin: Q&A retention (days) used by the nightly purge. */
+    'settings.getQaRetention': async (_p, ctx) => {
+        requireHrAdmin(ctx);
+        const [r] = await getSql()`SELECT value FROM review_setting WHERE key = 'qa_retention_days'`;
+        return { days: Number(r?.value ?? 90) || 90 };
     },
 };

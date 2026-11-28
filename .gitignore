@@ -29,3 +29,6 @@ amplify_outputs*
 amplifyconfiguration*
 .neon
 data/scf/
+
+# test coverage output
+coverage/

@@ -68,7 +68,7 @@ const ROW_COLS = `
 const ROW_JOINS = `
     JOIN clause c ON c.id = cv.clause_id
     JOIN policy_version pv ON pv.id = cv.policy_version_id
-    JOIN policy_document pd ON pd.id = c.document_id`;
+    JOIN policy_document pd ON pd.id = c.document_id AND pd.archived_at IS NULL`;
 
 type Row = Record<string, any>;
 

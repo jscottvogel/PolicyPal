@@ -4,6 +4,7 @@ import { complete, modelId } from '../common/llm';
 import { retrieve, today, type RetrievedClause } from '../common/retrieval';
 import { verifyAnswer, type Verification } from '../common/verifier';
 import { createTicket, ensureProfile, type EscalationReason } from '../common/escalation';
+import { groupsFromIdentity } from '../api/types';
 
 /**
  * Chat pipeline (PLATFORM_CONTRACT §Chat):
@@ -109,7 +110,7 @@ export const handler: Schema['chat']['functionHandler'] = async (event) => {
 
     const identity: any = (event as any).identity ?? {};
     const userId: string | null = identity.sub ?? identity.username ?? null;
-    const groups: string[] = identity.groups ?? identity.claims?.['cognito:groups'] ?? [];
+    const groups: string[] = groupsFromIdentity(identity);
     const email: string | null = identity.claims?.email ?? null;
 
     try {

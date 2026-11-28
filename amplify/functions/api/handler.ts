@@ -4,7 +4,7 @@
  * Action names are namespaced "<domain>.<verb>", e.g. "library.listDocuments".
  */
 import type { Schema } from '../../data/resource';
-import type { ActionContext, ActionHandler } from './types';
+import { contextFromIdentity, requireAuth, clientMessage, type ActionContext, type ActionHandler } from './types';
 import { actions as library } from './actions/library';
 import { actions as lifecycle } from './actions/lifecycle';
 import { actions as governance } from './actions/governance';
@@ -18,7 +18,7 @@ import { actions as settings } from './actions/settings';
 import { actions as authoring } from './actions/authoring';
 import { actions as templates } from './actions/templates';
 
-const registry: Record<string, ActionHandler> = {
+export const registry: Record<string, ActionHandler> = {
     ...library, ...lifecycle, ...governance, ...escalations, ...rules, ...profile, ...controls, ...scorecard, ...reviews, ...settings, ...authoring, ...templates,
 };
 
@@ -30,22 +30,16 @@ const parse = (p: unknown): any => {
 
 const handle = async (event: any) => {
     const { action, payload } = event.arguments as { action: string; payload?: unknown };
-    const identity: any = event.identity ?? {};
-    const groups: string[] = identity.groups ?? identity.claims?.['cognito:groups'] ?? [];
-    const ctx: ActionContext = {
-        userId: identity.sub ?? identity.username ?? 'anonymous',
-        email: identity.claims?.email,
-        groups,
-        isAdmin: groups.includes('Admin') || groups.includes('Admins'),
-    };
-    const fn = registry[action];
-    if (!fn) return JSON.stringify({ ok: false, error: `Unknown action: ${action}` });
+    const ctx: ActionContext = contextFromIdentity(event.identity ?? {});
+    const fn = Object.prototype.hasOwnProperty.call(registry, action) ? registry[action] : undefined;
+    if (!fn) return JSON.stringify({ ok: false, error: 'Unknown action' });
     try {
+        requireAuth(ctx);
         const data = await fn(parse(payload), ctx);
         return JSON.stringify({ ok: true, data });
     } catch (e: any) {
         console.error(`policyApi ${action} failed:`, e);
-        return JSON.stringify({ ok: false, error: e?.message ?? String(e) });
+        return JSON.stringify({ ok: false, error: clientMessage(e) });
     }
 };
 

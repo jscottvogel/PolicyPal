@@ -4,12 +4,13 @@ import { useApi, PageHeader, Loading } from '../ui';
 
 export function ProfileView() {
   const prof = useApi('profile.get', {});
-  const [f, setF] = useState({ role: '', department: '', jurisdiction: '', hireDate: '' });
+  const [f, setF] = useState({ displayName: '', role: '', department: '', jurisdiction: '', hireDate: '' });
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
+  const canEdit = !!prof.data?.canEditAccessFields;
   useEffect(() => {
     const p = prof.data;
-    if (p) setF({ role: p.role || '', department: p.department || '', jurisdiction: p.jurisdiction || '', hireDate: String(p.hireDate || p.hire_date || '').slice(0, 10) });
+    if (p) setF({ displayName: p.displayName || '', role: p.role || '', department: p.department || '', jurisdiction: p.jurisdiction || '', hireDate: String(p.hireDate || p.hire_date || '').slice(0, 10) });
   }, [prof.data]);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
 
@@ -18,7 +19,11 @@ export function ProfileView() {
     setBusy(true);
     setMsg(null);
     try {
-      await mutate('profile.upsert', { ...f, hireDate: f.hireDate || undefined });
+      // Department / jurisdiction / hire date / role drive access control: only HR admins may change them.
+      const payload = canEdit
+        ? { ...f, role: f.role || undefined, hireDate: f.hireDate || undefined }
+        : { displayName: f.displayName };
+      await mutate('profile.upsert', payload);
       setMsg({ tone: 'green', text: 'Profile saved. Your answers will now be tailored to these attributes.' });
     } catch (e2) {
       setMsg({ tone: 'red', text: e2.message });
@@ -37,15 +42,17 @@ export function ProfileView() {
       {prof.loading ? <Loading /> : (
         <form className="panel glass form-grid" onSubmit={save}>
           {prof.error && <div className="banner banner-amber span-2">Couldn’t load your profile ({prof.error}). You can still save a new one.</div>}
+          {!canEdit && <div className="banner banner-indigo span-2">Role, department, jurisdiction and hire date are managed by HR. Contact HR to correct them.</div>}
+          <label className="field span-2"><span>Display name</span><input id="profile-display-name" value={f.displayName} onChange={set('displayName')} placeholder="How should we address you?" /></label>
           <label className="field"><span>Role</span>
-            <select id="profile-role" value={f.role} onChange={set('role')}>
+            <select id="profile-role" value={f.role.toLowerCase()} onChange={set('role')} disabled={!canEdit}>
               <option value="">Select…</option>
-              {['employee', 'manager', 'contractor', 'executive', 'hr'].map((r) => <option key={r}>{r}</option>)}
+              {['employee', 'manager', 'hr', 'admin'].map((r) => <option key={r}>{r}</option>)}
             </select>
           </label>
-          <label className="field"><span>Department</span><input id="profile-department" value={f.department} onChange={set('department')} placeholder="Engineering" /></label>
-          <label className="field"><span>Jurisdiction</span><input id="profile-jurisdiction" value={f.jurisdiction} onChange={set('jurisdiction')} placeholder="US-CA" /></label>
-          <label className="field"><span>Hire date</span><input id="profile-hire" type="date" value={f.hireDate} onChange={set('hireDate')} /></label>
+          <label className="field"><span>Department</span><input id="profile-department" value={f.department} onChange={set('department')} placeholder="Engineering" disabled={!canEdit} /></label>
+          <label className="field"><span>Jurisdiction</span><input id="profile-jurisdiction" value={f.jurisdiction} onChange={set('jurisdiction')} placeholder="US-CA" disabled={!canEdit} /></label>
+          <label className="field"><span>Hire date</span><input id="profile-hire" type="date" value={f.hireDate} onChange={set('hireDate')} disabled={!canEdit} /></label>
           {msg && <div className={`banner banner-${msg.tone} span-2`} role="status">{msg.text}</div>}
           <div className="span-2 row-end"><button type="submit" id="profile-save" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save profile'}</button></div>
         </form>

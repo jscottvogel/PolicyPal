@@ -387,10 +387,12 @@ const titleFromPath = (path: string) => {
 };
 
 /**
- * Ingests a source file (PDF or text/markdown) as a published version.
+ * Ingests a source file (PDF or text/markdown) as a new version — published by default (CLI migration
+ * scripts); the S3 sync passes status 'draft' with no effective date so it goes through review.
  * Unchanged files (same sha256 as the latest version) are skipped.
  */
-export async function ingestFileBuffer(sql: Sql, opts: { sourcePath: string; buffer: Uint8Array; effectiveFrom?: string; embed?: boolean })
+export async function ingestFileBuffer(sql: Sql, opts: { sourcePath: string; buffer: Uint8Array; effectiveFrom?: string | null; embed?: boolean;
+    status?: 'draft' | 'published'; createdBy?: string })
     : Promise<IngestResult & { skipped: boolean }> {
     const sourceHash = sha256(opts.buffer);
     const existing = await q(sql, `SELECT pv.id, pv.document_id, (SELECT count(*)::int FROM clause_version WHERE policy_version_id = pv.id) AS n
@@ -406,10 +408,12 @@ export async function ingestFileBuffer(sql: Sql, opts: { sourcePath: string; buf
     else text = new TextDecoder().decode(opts.buffer);
     const markdown = isMd ? text : pdfTextToMarkdown(text);
     const title = extractTitle(markdown) ?? titleFromPath(opts.sourcePath);
+    const status = opts.status ?? 'published';
     const res = await ingestMarkdown(sql, {
-        title, markdown, status: 'published', effectiveFrom: opts.effectiveFrom ?? new Date().toISOString().slice(0, 10),
+        title, markdown, status,
+        effectiveFrom: status === 'draft' ? (opts.effectiveFrom ?? null) : (opts.effectiveFrom ?? new Date().toISOString().slice(0, 10)),
         sourcePath: opts.sourcePath, slug: slugify(opts.sourcePath.split('/').pop()!), sourceHash, embed: opts.embed ?? true,
-        createdBy: 'sync',
+        createdBy: opts.createdBy ?? 'sync',
     });
     return { ...res, skipped: res.outcome === 'unchanged' };
 }

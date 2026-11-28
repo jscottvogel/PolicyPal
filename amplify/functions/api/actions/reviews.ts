@@ -1,6 +1,7 @@
 /** Review routing actions: queues, decisions, open requests, pre-checks, chain override. */
 import { getSql } from '../../common/db';
-import { requireAdmin, type ActionHandler, type ActionContext } from '../types';
+import { requireAdmin, requireAuth, UserError, type ActionHandler, type ActionContext } from '../types';
+import { requireViewVersion } from '../access';
 import { decideReview, createDraft, saveDraft } from '../../common/lifecycle/workflow';
 import { analyzeVersion, overrideChain, reviewerStatus, canDecide, loadSetting, applyAiDraftStages, loadTemplate } from '../../common/lifecycle/review-routing';
 import { latestAssessment } from '../../common/authoring/tone-store';
@@ -100,9 +101,11 @@ export const actions: Record<string, ActionHandler> = {
     },
 
     /** Requests for a version (history). */
-    'reviews.history': async (p) => {
-        if (!p?.versionId) throw new Error('versionId required');
+    'reviews.history': async (p, ctx) => {
+        requireAuth(ctx);
+        if (!p?.versionId) throw new UserError('versionId required');
         const sql: any = getSql();
+        await requireViewVersion(sql, ctx, p.versionId);
         return sql`SELECT ${REQUEST_COLS(sql)} FROM review_request rr JOIN policy_version pv ON pv.id = rr.version_id
                    JOIN policy_document d ON d.id = pv.document_id WHERE rr.version_id = ${p.versionId} ORDER BY rr.created_at DESC`;
     },
@@ -188,14 +191,15 @@ export const actions: Record<string, ActionHandler> = {
      * Impact of changing a version (or one clause): REFERENCES / EXCEPTION_TO edges, mapped controls and
      * which would lose coverage (only mapped via these clauses), other policies citing them, SUPERSEDES lineage.
      */
-    'library.impact': async (p) => {
-        if (!p?.versionId) throw new Error('versionId required');
+    'library.impact': async (p, ctx) => {
+        requireAuth(ctx);
+        if (!p?.versionId) throw new UserError('versionId required');
         const sql: any = getSql();
+        await requireViewVersion(sql, ctx, p.versionId);
         const [v] = await sql`SELECT document_id FROM policy_version WHERE id = ${p.versionId}`;
         if (!v) throw new Error('Version not found');
-        const scope: string[] = p.clauseId
-            ? [p.clauseId]
-            : (await sql`SELECT clause_id FROM clause_version WHERE policy_version_id = ${p.versionId}`).map((r: any) => r.clause_id);
+        const scope: string[] = (await sql`SELECT clause_id FROM clause_version WHERE policy_version_id = ${p.versionId}`)
+            .map((r: any) => r.clause_id).filter((id: string) => !p.clauseId || id === p.clauseId);
         if (!scope.length) return { scope: 0, references: [], exceptions: [], citedBy: [], controls: [], supersedes: [], versions: [] };
         const [edges, controls, versions] = await Promise.all([
             sql`
@@ -207,7 +211,8 @@ export const actions: Record<string, ActionHandler> = {
                 JOIN clause o ON o.id = CASE WHEN e.src_clause_id = ANY(${scope}::uuid[]) THEN e.dst_clause_id ELSE e.src_clause_id END
                 JOIN policy_document d ON d.id = o.document_id
                 LEFT JOIN LATERAL (SELECT cv.num, cv.heading, cv.text FROM clause_version cv JOIN policy_version pv ON pv.id = cv.policy_version_id
-                                   WHERE cv.clause_id = o.id ORDER BY (pv.status = 'published') DESC, pv.created_at DESC LIMIT 1) lv ON true
+                                   WHERE cv.clause_id = o.id AND (${ctx.isAdmin} OR pv.status = 'published')
+                                   ORDER BY (pv.status = 'published') DESC, pv.created_at DESC LIMIT 1) lv ON true
                 WHERE (e.src_clause_id = ANY(${scope}::uuid[]) OR e.dst_clause_id = ANY(${scope}::uuid[]))
                   AND e.type IN ('REFERENCES', 'EXCEPTION_TO', 'SUPERSEDES')
                   AND NOT (e.src_clause_id = ANY(${scope}::uuid[]) AND e.dst_clause_id = ANY(${scope}::uuid[]))
@@ -221,7 +226,7 @@ export const actions: Record<string, ActionHandler> = {
                 WHERE m.clause_id = ANY(${scope}::uuid[])
                 GROUP BY c.id, c.ref, c.title, f.key ORDER BY 6 DESC, f.key, c.ref LIMIT 300`,
             sql`SELECT id, version_label AS "versionLabel", status, effective_from::text AS "effectiveFrom", effective_to::text AS "effectiveTo", created_at AS "createdAt"
-                FROM policy_version WHERE document_id = ${v.document_id} ORDER BY created_at`,
+                FROM policy_version WHERE document_id = ${v.document_id} AND (${ctx.isAdmin} OR status = 'published') ORDER BY created_at`,
         ]);
         return { scope: scope.length, ...splitImpact(edges, v.document_id), controls, versions };
     },

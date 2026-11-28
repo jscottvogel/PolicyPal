@@ -55,7 +55,8 @@ const schema = a.schema({
     })
     .returns(a.ref('SyncResponse'))
     .handler(a.handler.function(syncFunction))
-    .authorization((allow) => [allow.authenticated()]),
+    // Admins only (re-checked in the handler from identity claims).
+    .authorization((allow) => [allow.groups(['Admins'])]),
 
   getIndexedFiles: a
     .query()

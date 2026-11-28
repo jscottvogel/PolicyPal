@@ -1,18 +1,16 @@
-import type { ActionContext, ActionHandler } from '../types';
+import { isHrAdmin, UserError, type ActionContext, type ActionHandler } from '../types';
 import { getSql } from '../../common/db';
-import { createTicket, getProfile } from '../../common/escalation';
+import { createTicket } from '../../common/escalation';
 
 const STATUSES = ['open', 'in_progress', 'resolved', 'dismissed'];
 
-/** Admin group, HR group, or an HR/Admin employee_profile role. */
+/** HR/Admin privilege comes from Cognito groups only (Admins or HRAdmins); DB profile roles never grant privilege. */
 export async function isPrivileged(ctx: ActionContext): Promise<boolean> {
-    if (ctx.isAdmin || ctx.groups.some((g) => /^hr$/i.test(g))) return true;
-    const p = await getProfile(ctx.userId).catch(() => null);
-    return /^(hr|admin)$/i.test(p?.role ?? '');
+    return isHrAdmin(ctx);
 }
 
 const requirePrivileged = async (ctx: ActionContext) => {
-    if (!(await isPrivileged(ctx))) throw new Error('Forbidden: HR/Admin only');
+    if (!(await isPrivileged(ctx))) throw new UserError('Forbidden: HR/Admin only');
 };
 
 export const actions: Record<string, ActionHandler> = {
@@ -64,11 +62,17 @@ export const actions: Record<string, ActionHandler> = {
     /** User-initiated "talk to HR". */
     'escalations.create': async (payload, ctx) => {
         const question = String(payload?.question ?? '').trim();
-        if (!question) throw new Error('question is required');
+        if (!question) throw new UserError('question is required');
+        let qaId: string | null = payload?.qaId ?? null;
+        if (qaId) {
+            // IDOR guard: only link Q&A records the caller owns.
+            const [row] = await getSql()`SELECT user_id FROM qa_audit_log WHERE id::text = ${String(qaId)}`;
+            if (!row || row.user_id !== ctx.userId) throw new UserError('Forbidden: qaId does not belong to you');
+        }
         const id = await createTicket({
             question,
             reason: payload?.reason || 'user_request',
-            qaId: payload?.qaId ?? null,
+            qaId,
             userId: ctx.userId,
             draftAnswer: payload?.draftAnswer ?? null,
         });

@@ -91,7 +91,7 @@ export function UploadInterface() {
                 <div className="header-actions">
                     <button
                         onClick={async () => {
-                            if (!window.confirm("Clear entire index?")) return;
+                            if (!window.confirm("Archive all synced policies? They are hidden from employees and chat, but nothing is deleted.")) return;
                             setSyncing(true);
                             try {
                                 await client.mutations.sync({ clear: true });
@@ -105,7 +105,7 @@ export function UploadInterface() {
                         className="btn btn-ghost"
                         disabled={syncing}
                     >
-                        Clear Index
+                        Archive All
                     </button>
                     <button
                         onClick={async () => {
