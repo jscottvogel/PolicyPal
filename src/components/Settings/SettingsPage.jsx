@@ -7,8 +7,9 @@ import { TIER_TONE } from '../Reviews/ReviewParts';
 const RulesView = lazy(() => import('../Rules/RulesView'));
 const EscalationsView = lazy(() => import('../Escalations/EscalationsView'));
 const ToneTab = lazy(() => import('./ToneTab'));
+const HrSettingsTab = lazy(() => import('../HR/HrPages').then((m) => ({ default: m.HrSettingsTab })));
 
-const TABS = [['areas', 'Compliance areas'], ['reviewers', 'Reviewers'], ['chains', 'Approval chains'], ['routing', 'Routing'], ['tone', 'Tone & drafting'], ['rules', 'Decision rules'], ['escalations', 'Escalations']];
+const TABS = [['areas', 'Compliance areas'], ['reviewers', 'Reviewers'], ['chains', 'Approval chains'], ['routing', 'Routing'], ['tone', 'Tone & drafting'], ['hr', 'HR'], ['rules', 'Decision rules'], ['escalations', 'Escalations']];
 const TIER_HELP = { low: 'No compliance areas touched', standard: 'One or more areas', high: 'Any high-risk area (e.g. Privacy, PCI, HIPAA)', critical: 'Many areas at once (see threshold)' };
 
 function useAction() {
@@ -176,6 +177,7 @@ export default function SettingsPage() {
         {TABS.map(([k, l]) => <button key={k} type="button" role="tab" id={`settings-tab-${k}`} aria-selected={tab === k} className={tab === k ? 'active' : ''} onClick={() => setTab(k)}>{l}</button>)}
       </div></div>
       {tab === 'rules' ? <Suspense fallback={<Loading />}><RulesView /></Suspense>
+        : tab === 'hr' ? <Suspense fallback={<Loading />}><HrSettingsTab /></Suspense>
         : tab === 'escalations' ? <Suspense fallback={<Loading />}><EscalationsView /></Suspense>
           : (
             <AsyncView state={s} emptyTitle="Settings unavailable">

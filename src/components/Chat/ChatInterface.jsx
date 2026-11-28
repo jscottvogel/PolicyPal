@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { getClient, mutate } from '../../lib/api';
 import { ChatMessage } from './ChatMessage';
 import { ChatInput } from './ChatInput';
+import { PrivacyNotice, usePrivacyNotice } from '../HR/HrWidgets';
 
 const SUGGESTIONS = [
   'How many PTO days do I accrue per year?',
@@ -17,6 +18,7 @@ export function ChatInterface() {
   const [asOf, setAsOf] = useState('');
   const [hr, setHr] = useState({});
   const endRef = useRef(null);
+  const privacy = usePrivacyNotice();
 
   useEffect(() => {
     endRef.current?.scrollIntoView?.({ behavior: 'smooth' });
@@ -31,6 +33,7 @@ export function ChatInterface() {
       if (asOf) args.asOf = asOf;
       const { data, errors } = await getClient().queries.chat(args);
       if (errors?.length) throw errors[0];
+      if (data?.noticeRequired) privacy.require();
       setMessages((prev) => [
         ...prev,
         {
@@ -44,6 +47,8 @@ export function ChatInterface() {
           ticketId: data?.ticketId,
           qaId: data?.qaId,
           asOf: data?.asOf || asOf || undefined,
+          disclaimer: data?.noticeRequired ? undefined : data?.disclaimer,
+          sensitive: data?.sensitive,
         },
       ]);
     } catch (err) {
@@ -95,6 +100,7 @@ export function ChatInterface() {
             escalated={m.escalated}
             ticketId={m.ticketId}
             asOf={m.asOf}
+            disclaimer={m.disclaimer}
             onTalkToHR={!m.isUser && m.question && !m.escalated ? () => talkToHR(m) : undefined}
             hrState={hr[m.id]}
           />
@@ -118,6 +124,11 @@ export function ChatInterface() {
       </div>
 
       <ChatInput onSend={handleSend} disabled={loading} />
+      <div className="chat-footer-links">
+        <button type="button" id="chat-privacy-link" className="link-btn" onClick={privacy.show}>🔒 Privacy & logging</button>
+        {privacy.status && <span className="muted">Chats kept {privacy.status.retentionDays} days</span>}
+      </div>
+      <PrivacyNotice open={privacy.open} status={privacy.status} onAccept={privacy.accept} onClose={privacy.close} accepting={privacy.accepting} />
     </div>
   );
 }

@@ -22,6 +22,8 @@ export interface RetrievedClause {
     score: number;
     viaEdge: string | null;        // null for direct hits; "REFERENCES" | "EXCEPTION_TO" for expansions
     viaClauseId?: string | null;   // the hit this neighbour was reached from
+    /** Jurisdictions the clause applies to (clause applicability, else document); empty = all. */
+    jurisdictions?: string[];
 }
 
 export interface RetrieveArgs {
@@ -95,6 +97,7 @@ const toResult = (r: Row, score: number, viaEdge: string | null = null, viaClaus
     score,
     viaEdge,
     viaClauseId,
+    jurisdictions: (Array.isArray(r.applicability?.jurisdictions) && r.applicability.jurisdictions.length ? r.applicability.jurisdictions : r.doc_jurisdictions) ?? [],
 });
 
 export async function retrieve({ query, asOf, profile, k = 6, maxExpansions = 2 }: RetrieveArgs): Promise<RetrievedClause[]> {

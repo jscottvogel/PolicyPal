@@ -39,7 +39,9 @@ const WRITE = /^\s*(INSERT|UPDATE|DELETE|WITH[\s\S]*\b(INSERT|UPDATE|DELETE)\b)/
 const writes = () => calls.filter((c) => WRITE.test(c) || /\b(INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET)\b/i.test(c));
 
 /** Actions an ordinary employee may legitimately call and that may write their OWN data. */
-const SELF_SERVICE_WRITES = new Set(['profile.get', 'profile.upsert', 'escalations.create']);
+const SELF_SERVICE_WRITES = new Set(['profile.get', 'profile.upsert', 'escalations.create',
+    // R2: the caller's own notice acceptance / read receipts / acknowledgement rows.
+    'privacy.accept', 'notifications.markRead', 'acks.open', 'acks.readToEnd', 'acks.acknowledge']);
 
 beforeEach(() => { calls.length = 0; responder = () => []; });
 

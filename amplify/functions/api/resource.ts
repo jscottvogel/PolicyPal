@@ -5,6 +5,7 @@ export const apiFunction = defineFunction({
     entry: './handler.ts',
     environment: {
         DATABASE_URL: secret('DATABASE_URL'),
+        PSEUDONYM_SALT: secret('PSEUDONYM_SALT'),
         MODEL_ID: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
     },
     timeoutSeconds: 120,

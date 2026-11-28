@@ -8,6 +8,7 @@ export const KIND_LABEL = {
   waive_ai_stages: 'Waive AI-draft stages',
   sensitivity_downgrade: 'Lower sensitivity',
   backdate: 'Backdate effective date',
+  notice_waiver: 'Waive change-notice period',
 };
 const TONE = { pending: 'amber', approved: 'green', rejected: 'red', consumed: 'indigo', cancelled: 'slate' };
 

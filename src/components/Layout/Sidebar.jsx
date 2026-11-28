@@ -1,15 +1,19 @@
 import { useAuth } from '../../context/AuthContext';
+import { NotificationsBell } from '../HR/HrWidgets';
 
 /**
- * Persona navigation. `who`: 'all' (everyone), 'reviewer' (area/role reviewers and admins), 'admin'.
+ * Persona navigation. `who`: 'all' (everyone), 'reviewer' (area/role reviewers and admins), 'hr' (HR admins + admins), 'admin'.
  * `section` groups items in the sidebar. Legacy views stay routable via ALIASES.
  */
 export const NAV = [
   { id: 'dashboard', label: 'Dashboard', icon: '◈', who: 'admin', section: 'Workspace' },
   { id: 'chat', label: 'Ask', icon: '💬', who: 'all', section: 'Workspace' },
   { id: 'policies', label: 'Policies', icon: '📚', who: 'all', section: 'Workspace' },
+  { id: 'acknowledgements', label: 'My Acknowledgements', icon: '✍', who: 'all', section: 'Workspace' },
+  { id: 'tickets', label: 'My Tickets', icon: '🎫', who: 'all', section: 'Workspace' },
   { id: 'my-reviews', label: 'My Reviews', icon: '📝', who: 'reviewer', section: 'Workspace', badge: true },
   { id: 'reviews', label: 'Reviews', icon: '🗂', who: 'admin', section: 'Governance' },
+  { id: 'ack-admin', label: 'Acknowledgements', icon: '📋', who: 'hr', section: 'Governance' },
   { id: 'compliance', label: 'Compliance', icon: '🛡', who: 'admin', section: 'Governance' },
   { id: 'settings', label: 'Settings', icon: '⚙', who: 'admin', section: 'Governance' },
   { id: 'profile', label: 'Profile', icon: '👤', who: 'all', section: 'Account' },
@@ -18,12 +22,12 @@ export const NAV = [
 /** Old hash routes -> where they live now (reused inside the new pages). */
 export const ALIASES = { library: 'policies', editor: 'policies', conflicts: 'policies', rules: 'settings', escalations: 'settings', scorecard: 'dashboard' };
 
-export const canSee = (n, { isAdmin, isReviewer }) => n.who === 'all' || isAdmin || (n.who === 'reviewer' && isReviewer);
+export const canSee = (n, { isAdmin, isReviewer, isHrAdmin }) => n.who === 'all' || isAdmin || (n.who === 'reviewer' && isReviewer) || (n.who === 'hr' && isHrAdmin);
 
 export function Sidebar({ onSignOut, activeTab, setActiveTab, isOpen, onClose, theme, onToggleTheme }) {
-  const { user, isAdmin, isReviewer, openTasks } = useAuth();
+  const { user, isAdmin, isHrAdmin, isReviewer, openTasks } = useAuth();
   const name = user?.signInDetails?.loginId || user?.username || 'User';
-  const items = NAV.filter((n) => canSee(n, { isAdmin, isReviewer }));
+  const items = NAV.filter((n) => canSee(n, { isAdmin, isReviewer, isHrAdmin }));
 
   return (
     <aside className={`sidebar glass ${isOpen ? 'open' : ''}`}>
@@ -32,6 +36,7 @@ export function Sidebar({ onSignOut, activeTab, setActiveTab, isOpen, onClose, t
           <img src="/PolicyPal.png" alt="" className="brand-logo" />
           <span className="brand-name">Policy<span>Pal</span></span>
         </div>
+        <NotificationsBell />
         <button type="button" id="sidebar-close" className="mobile-close-btn" onClick={onClose} aria-label="Close menu">×</button>
       </div>
 

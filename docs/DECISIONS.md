@@ -45,3 +45,41 @@ Decisions made autonomously while implementing R1 "Trust and integrity" + the mu
 - `catalog_complete` true only for scf and nist-800-53r5 (and importers that load full catalogs); partial catalogs show counts, no %.
 - PCI DSS 3.2.1 template refs are never matched to pci-dss-4 controls; raw refs are kept with `mapped:false`; 013 deletes previously cross-version rows.
 - OSCAL export: approved+current mappings only, token-safe control ids, UUIDv5 (sha1) stable ids, SCF CC BY-ND / template CC BY-SA attribution, labelled policy-documented (not implementation evidence).
+
+## HR essentials (R2)
+
+Migration `015_r2_hr_essentials.sql` (additive, applied to the Neon DEV branch only). Every new table has `tenant_id`, and every query filters on it.
+
+**Chat privacy**
+- Before first use, a modal shows: what gets logged, the retention period (read live from `qa_retention_days`, default 90), who can see logs, and the HR contact / ethics hotline. A "Privacy & logging" link under the chat input reopens it at any time. Acceptance is stored in `chat_notice_acceptance` (user, version, retention days at the time) and recorded as a `privacy.accepted` audit event. Bumping `CHAT_NOTICE_VERSION` makes everyone accept again.
+- The server enforces this too: the chat handler logs nothing and returns `noticeRequired` until the notice is accepted. Admins are exempt. If the acceptance check itself fails, chat is blocked rather than allowed.
+- `qa_audit_log` still stores the real `user_id`. The HR view (`escalations.auditLog`) replaces it with a salted per-tenant pseudonym (`u_` plus 12 hex characters of sha256(PSEUDONYM_SALT, tenant, user)), except on rows tied to an escalation ticket. Set `PSEUDONYM_SALT` in production. Every log read writes a `qa_log.read` audit event (filters and row count).
+- Escalation emails include only the ticket link, category, priority and reason. They never include the question or the drafted answer.
+
+**Sensitive-topic routing**
+- Keyword/regex pass first. If nothing matches, an LLM classifier runs (`completeJson`; can be turned off with the `sensitive_llm_check` setting). If the LLM fails or returns malformed output, the question is escalated as `unclassified` (fail toward escalation).
+- Categories and SLAs: safety/violence is urgent (4h). Harassment, discrimination, retaliation and whistleblower/ethics are high (24h); for these the bot gives no policy answer, only an empathetic message plus contacts. Leave/medical and pay disputes are normal (72h); the policy answer is still shown below the HR message. Ordinary escalations get 120h.
+- A ticket is created automatically with priority and `sla_due_at`. "My tickets" shows the employee their own tickets (`escalations.mine`). The HR queue is sorted by priority, then SLA.
+
+**Acknowledgements**
+- A campaign targets one published version plus an audience (departments, jurisdictions, roles; an empty filter means everyone; `US` also matches `US-CA`) and an optional due date.
+- To acknowledge, the employee must open the full text and scroll to the end; the server checks `read_to_end_at`. Each acknowledgement stores the version's content hash at that moment. Acknowledgement is per version, so the same version across several campaigns only needs one acknowledgement.
+- Reminders: the nightly scorecard-snapshot job sends in-app notifications at most every `ack_reminder_days` (default 3). HR can also send them manually. The admin dashboard shows completion, filters by status, and exports CSV (formula-injection safe; each export is audited).
+
+**Change notices**
+- Publishing requires a plain-language change summary of at least 10 characters. Auto-generated "Draft from…" / "AI draft from…" text does not count.
+- `notice_period_days` (default 0, so off until HR sets it) is enforced at publish: effective date ≥ today + notice period. Only an approved `backdate` or `notice_waiver` override, approved by a second admin, bypasses it. Each publish writes a `change_notice` row and a tenant-wide notification.
+
+**Chat answers**
+- Every answer carries a disclaimer. Numeric confidence goes only to admins and HR admins (`null` for everyone else). The prompt includes the user's jurisdiction and the jurisdiction of each clause.
+
+**HR routing / lint**
+- Policies in the `hr` area at Standard tier and above get a Legal stage before final sign-off. This can be turned off with `hr_requires_legal`, which defaults to on. Optional extra role stages come from `hr_extra_review_roles` (e.g. payroll, labor_relations). AI-drafted HR policies always get Legal, at any tier, even when the generic AI stages are waived.
+- The HR/legal lint checks for: NLRA overbreadth (wage/conditions discussion bans, blanket social-media or confidentiality bans), promissory language, a missing at-will / not-a-contract disclaimer (US jurisdictions only), and missing EEO and anti-retaliation statements. Findings are warnings that appear in prechecks and the reviewer panel. They do not block publishing because Legal makes that call. The seeded tone sample was rewritten so it no longer contains promissory language.
+
+**UI**
+- New: notifications bell (sidebar, polls every 60s), My Acknowledgements, My Tickets, an Acknowledgements page for HR admins (`who:'hr'`, visible to Admins and HRAdmins), a Settings → HR tab, and the chat disclaimer plus privacy footer. The frontend reads `isHrAdmin` from the Cognito groups `Admins` or `HRAdmins`; this only affects what is shown, since the server enforces access.
+
+**Not done / follow-ups**
+- `scripts/e2e-platform.sh` was not run in this session: the command permission prompt timed out. vitest (374 tests), `tsc -p amplify` and `npm run build` pass.
+- Nothing committed, pushed or deployed. Production DB not migrated (run 015 against prod yourself).

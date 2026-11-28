@@ -4,9 +4,19 @@ import { requireAdmin, requireAuth, tenantOf, UserError, type ActionHandler, typ
 import { consumeOverride } from '../../common/lifecycle/overrides';
 import { requireViewVersion } from '../access';
 import { decideReview, createDraft, saveDraft } from '../../common/lifecycle/workflow';
-import { analyzeVersion, overrideChain, reviewerStatus, canDecide, loadSetting, applyAiDraftStages, loadTemplate } from '../../common/lifecycle/review-routing';
+import { analyzeVersion, overrideChain, reviewerStatus, canDecide, loadSetting, applyAiDraftStages, loadTemplate, hrStagePolicy } from '../../common/lifecycle/review-routing';
 import { latestAssessment } from '../../common/authoring/tone-store';
 import { listConflicts } from '../../common/lifecycle/conflicts';
+import { hrLint, isHrPolicy, atWillApplies } from '../../common/hr/hr-lint';
+
+/** HR/legal lint for a version when its document is an HR policy (else null). */
+async function hrLintFor(sql: any, versionId: string, clauses?: { eid?: string; heading?: string | null; text: string }[]) {
+    const [d] = await sql`SELECT d.areas, d.department, d.jurisdictions FROM policy_version pv JOIN policy_document d ON d.id = pv.document_id WHERE pv.id = ${versionId}`;
+    if (!d || !isHrPolicy(d)) return null;
+    const cl = clauses ?? await sql`SELECT coalesce(cv.eid, c.eid) AS eid, cv.heading, cv.text FROM clause_version cv JOIN clause c ON c.id = cv.clause_id
+                                    WHERE cv.policy_version_id = ${versionId} ORDER BY cv.ordinal`;
+    return hrLint(cl, { atWillJurisdiction: atWillApplies(d.jurisdictions ?? []) });
+}
 
 const actor = (ctx: ActionContext) => ({ userId: ctx.userId, isAdmin: ctx.isAdmin, email: ctx.email ?? null, tenantId: tenantOf(ctx) });
 const ids = (ctx: ActionContext) => [ctx.userId, ...(ctx.email ? [ctx.email] : [])].map((x) => x.toLowerCase());
@@ -85,7 +95,7 @@ export const actions: Record<string, ActionHandler> = {
         ]);
         const myTasks = tasks.filter((t: any) => t.status === 'open' && t.stage === r.currentStage
             && canDecide(t.assignees ?? [], actor(ctx))).map((t: any) => t.id);
-        return { ...r, tasks, comments, clauses, events, myTasks };
+        return { ...r, tasks, comments, clauses, events, myTasks, hrLint: await hrLintFor(sql, r.versionId, clauses) };
     },
 
     /** Clause-level comment without a decision. */
@@ -134,15 +144,16 @@ export const actions: Record<string, ActionHandler> = {
         const [ver] = await sql`SELECT origin FROM policy_version WHERE id = ${p.versionId}`;
         const origin = ver?.origin ?? 'human';
         const aiRequired = (await loadSetting(sql, 'ai_draft_extra_stages', true, tenant)) !== false;
-        const template = applyAiDraftStages(await loadTemplate(sql, analysis.tier, tenant), { origin, required: aiRequired });
-        const [tone, threshold] = await Promise.all([latestAssessment(sql, p.versionId), loadSetting(sql, 'tone_threshold', 70, tenant)]);
+        const template = await hrStagePolicy(sql, applyAiDraftStages(await loadTemplate(sql, analysis.tier, tenant), { origin, required: aiRequired }),
+            { areas: analysis.areas, tier: analysis.tier, origin, tenantId: tenant });
+        const [tone, threshold, lint] = await Promise.all([latestAssessment(sql, p.versionId), loadSetting(sql, 'tone_threshold', 70, tenant), hrLintFor(sql, p.versionId)]);
         return {
             ...analysis,
             conflicts: conflicts.slice(0, 50),
             rules: { linked: rules.length, broken: brokenRules },
             mapping: { total: mapping[0].total, mapped: mapping[0].mapped, unmapped: (mapping[0].unmapped ?? []).slice(0, 25) },
             origin, aiStagesRequired: origin === 'ai' && aiRequired, template,
-            tone, toneThreshold: Number(threshold) || 70,
+            tone, toneThreshold: Number(threshold) || 70, hrLint: lint,
             ok: !conflicts.some((c: any) => c.label === 'contradiction') && !brokenRules.length,
         };
     },

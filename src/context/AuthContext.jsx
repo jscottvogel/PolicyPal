@@ -15,6 +15,7 @@ const AuthContext = createContext({
 export const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(null);
     const [isAdmin, setIsAdmin] = useState(false);
+    const [isHrAdmin, setIsHrAdmin] = useState(false);
     const [loading, setLoading] = useState(true);
     const [review, setReview] = useState({ isReviewer: false, openTasks: 0 });
 
@@ -35,6 +36,7 @@ export const AuthProvider = ({ children }) => {
 
             setUser(currentUser);
             setIsAdmin(groups.includes('Admins'));
+            setIsHrAdmin(groups.includes('Admins') || groups.includes('HRAdmins'));
             refreshReviews();
         } catch (e) {
             setUser(null);
@@ -64,7 +66,7 @@ export const AuthProvider = ({ children }) => {
     }, []);
 
     return (
-        <AuthContext.Provider value={{ user, isAdmin, loading, ...review, refreshReviews }}>
+        <AuthContext.Provider value={{ user, isAdmin, isHrAdmin, loading, ...review, refreshReviews }}>
             {children}
         </AuthContext.Provider>
     );

@@ -65,7 +65,7 @@ export function ConfidenceBadge({ value }) {
   );
 }
 
-export function ChatMessage({ message, isUser, citations = [], confidence, escalated, ticketId, msgId = 'm', onTalkToHR, hrState, asOf }) {
+export function ChatMessage({ message, isUser, citations = [], confidence, escalated, ticketId, msgId = 'm', onTalkToHR, hrState, asOf, disclaimer }) {
   const jump = (n) => {
     const el = document.getElementById(`cite-${msgId}-${n}`);
     el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
@@ -111,6 +111,7 @@ export function ChatMessage({ message, isUser, citations = [], confidence, escal
             </ol>
           </section>
         )}
+        {!isUser && disclaimer && <p className="chat-disclaimer" data-testid="disclaimer">{disclaimer}</p>}
       </div>
     </article>
   );

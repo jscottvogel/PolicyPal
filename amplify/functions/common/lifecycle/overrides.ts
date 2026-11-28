@@ -12,7 +12,7 @@ import { UserError } from '../../api/types';
 
 type Sql = any;
 
-export const OVERRIDE_KINDS = ['approve_over_chain', 'chain_override', 'waive_ai_stages', 'sensitivity_downgrade', 'backdate'] as const;
+export const OVERRIDE_KINDS = ['approve_over_chain', 'chain_override', 'waive_ai_stages', 'sensitivity_downgrade', 'backdate', 'notice_waiver'] as const;
 export type OverrideKind = typeof OVERRIDE_KINDS[number];
 
 export interface OverrideActor { userId: string; isAdmin: boolean; email?: string | null; tenantId?: string | null }

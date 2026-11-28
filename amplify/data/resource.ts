@@ -29,6 +29,10 @@ const schema = a.schema({
     qaId: a.string(),
     asOf: a.string(),
     verification: a.json(),
+    disclaimer: a.string(),
+    sensitive: a.boolean(),
+    category: a.string(),
+    noticeRequired: a.boolean(),
   }),
 
   SyncResponse: a.customType({

@@ -68,6 +68,34 @@ export function applyAiDraftStages(template: StageTemplate[], o: { origin?: stri
 /** True when a chain built from `stages` still contains both AI-draft stages. */
 export const hasAiDraftStages = (stages: StageTemplate[]) => hasToneStage(stages) && hasLegalStage(stages);
 
+export const HR_AREA = 'hr';
+
+/**
+ * HR routing (R2): policies in the 'hr' compliance area at Standard tier or above route through a Legal stage
+ * (plus optional extra roles such as payroll / labor_relations). AI-drafted HR policies ALWAYS get Legal, at any
+ * tier, even when the generic AI-draft stages were waived. Inserted before the final sign-off stage.
+ */
+export function applyHrStages(template: StageTemplate[], o: { areas: string[]; tier: Tier; origin?: string | null; requiresLegal?: boolean; extraRoles?: string[] }): StageTemplate[] {
+    if (!o.areas.includes(HR_AREA)) return template;
+    const ai = o.origin === 'ai';
+    const atLeastStandard = TIERS.indexOf(o.tier) >= TIERS.indexOf('standard');
+    const extra: StageTemplate[] = [];
+    if ((ai || (atLeastStandard && o.requiresLegal !== false)) && !hasLegalStage(template)) extra.push(LEGAL_STAGE);
+    const roles = [...new Set((o.extraRoles ?? []).map((r) => String(r).trim().toLowerCase()).filter((r) => /^[a-z][a-z0-9_-]{1,39}$/.test(r)))]
+        .filter((r) => !template.some((s) => s.kind === 'roles' && (s.roles ?? []).includes(r)));
+    if (atLeastStandard && roles.length) extra.push({ name: 'HR specialists', kind: 'roles', roles, quorum: 'all' });
+    if (!extra.length) return template;
+    const at = Math.max(0, template.length - 1);
+    return [...template.slice(0, at), ...extra, ...template.slice(at)];
+}
+
+/** Load HR routing settings and apply them. */
+export async function hrStagePolicy(sql: Sql, template: StageTemplate[], p: { areas: string[]; tier: Tier; origin?: string | null; tenantId?: string | null }) {
+    const requiresLegal = (await loadSetting(sql, 'hr_requires_legal', true, p.tenantId)) !== false;
+    const extra = await loadSetting<unknown>(sql, 'hr_extra_review_roles', [], p.tenantId);
+    return applyHrStages(template, { ...p, requiresLegal, extraRoles: Array.isArray(extra) ? extra.map(String) : [] });
+}
+
 /**
  * Build the concrete chain for a submission. Area stages with no affected areas are skipped.
  * The submitter is excluded from assignees (separation of duties); an empty assignee list
@@ -264,6 +292,7 @@ export async function createReviewRequest(
     } else template = await loadTemplate(sql, a.tier, tenantId);
     const ai = await aiStagePolicy(sql, versionId, p);
     template = applyAiDraftStages(template, ai);
+    template = await hrStagePolicy(sql, template, { areas: a.areas, tier: a.tier, origin: ai.origin, tenantId });
     if (ai.waived) await recordVersionEvent(sql, { versionId, event: 'ai_stages_waived', actor: submitterId, comment: p.overrideReason!.trim(), tenantId });
     const areaDefs = await loadAreas(sql, false, tenantId);
     const chain = buildChain(template, {
@@ -291,7 +320,8 @@ export async function overrideChain(sql: Sql, requestId: string, stages: unknown
                           JOIN policy_document d ON d.id = pv.document_id WHERE rr.id = ${requestId} AND d.tenant_id = ${T(tenantId)}`;
     if (!r || r.status !== 'open') throw new UserError('Review request is not open');
     const ai = await aiStagePolicy(sql, r.version_id, { waiveAiStages: opts.waiveAiStages, overrideReason: reason, overrideApproved: true, tenantId });
-    const template = r.kind === 'refresh' ? validateStages(stages) : applyAiDraftStages(validateStages(stages), ai);
+    const template = r.kind === 'refresh' ? validateStages(stages)
+        : await hrStagePolicy(sql, applyAiDraftStages(validateStages(stages), ai), { areas: r.areas ?? [], tier: r.tier, origin: ai.origin, tenantId });
     if (ai.waived) await recordVersionEvent(sql, { versionId: r.version_id, event: 'ai_stages_waived', actor: actorId, comment: reason.trim(), tenantId });
     const areaDefs = await loadAreas(sql, false, tenantId);
     const chain = buildChain(template, {

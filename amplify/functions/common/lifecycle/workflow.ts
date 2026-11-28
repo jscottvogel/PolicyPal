@@ -17,6 +17,7 @@ import {
 import { withTx } from '../db';
 import { recordVersionEvent, DEFAULT_TENANT } from '../audit';
 import { consumeOverride } from './overrides';
+import { assertNoticePeriod, earliestEffective, recordChangeNotice, SUMMARY_MIN, plainSummary } from '../hr/hr';
 import { UserError } from '../../api/types';
 
 type Sql = any;
@@ -276,6 +277,8 @@ export interface TransitionInput {
     waiveAiStages?: boolean;
     /** Approved override_request ids to consume (approve_over_chain, chain_override, waive_ai_stages, backdate). */
     overrideIds?: string[]; overrideId?: string;
+    /** submit/publish: plain-language summary of what changed (shown to employees in the change notice). */
+    changeSummary?: string;
 }
 
 const overrideIdsOf = (p: { overrideIds?: string[]; overrideId?: string }) =>
@@ -332,7 +335,8 @@ async function transitionTx(
             overrideReason = overrideReason ?? `${o.reason} (requested by ${o.requested_by}, approved by ${o.decided_by})`;
             data.waiveAiStages = o.id;
         }
-        await sql`UPDATE policy_version SET status = 'review', submitted_by = ${actor.userId}, submitted_at = now() WHERE id = ${v.id}`;
+        await sql`UPDATE policy_version SET status = 'review', submitted_by = ${actor.userId}, submitted_at = now(),
+                  change_summary = coalesce(${p.changeSummary?.trim() || null}, change_summary) WHERE id = ${v.id}`;
         try {
             const rr = await createReviewRequest(sql, v.id, actor.userId, {
                 chainOverride, overrideReason, effectiveFrom: p.effectiveFrom, isAdmin: actor.isAdmin,
@@ -384,7 +388,24 @@ async function transitionTx(
             data.backdate = o.id;
         }
         assertEffectiveDate(eff, todayISO(), backdate);
+        // Change notice (R2): updates to a published policy need a summary and must respect the notice period.
+        const prior = await priorPublished(sql, v);
+        const noticeDays = Math.max(0, Number(await loadSetting(sql, 'notice_period_days', 0, tenant)) || 0);
+        let waiver: string | null = null;
+        if (prior && noticeDays > 0 && !backdate && eff < earliestEffective(todayISO(), noticeDays)) {
+            const o = await consumeOverride(sql, { ids: oids, kind: 'notice_waiver', versionId: v.id }, actor);
+            if (o.params?.effectiveFrom && o.params.effectiveFrom !== eff) throw new UserError(`Notice waiver is for ${o.params.effectiveFrom}, not ${eff}`);
+            waiver = o.id;
+            comment = `[notice period waived: override ${o.id.slice(0, 8)} approved by ${o.decided_by}] ${comment ?? ''}`.trim();
+            data.noticeWaiver = o.id;
+        }
+        if (prior) assertNoticePeriod(eff, todayISO(), noticeDays, backdate || !!waiver);
+        const summary = (p.changeSummary?.trim() || plainSummary(v.change_summary) || (prior ? '' : 'New policy published.'));
+        if (summary.length < SUMMARY_MIN) throw new UserError(`A plain-language change summary (at least ${SUMMARY_MIN} characters) is required to publish an update to a policy`);
         await publish(sql, v, eff, opts.embed);
+        await sql`UPDATE policy_version SET change_summary = ${summary} WHERE id = ${v.id}`;
+        await recordChangeNotice(sql, { tenantId: tenant, documentId: v.document_id, versionId: v.id, priorVersionId: prior?.id ?? null, summary,
+            effectiveFrom: eff, noticeDays, waiverOverride: waiver, publishedBy: actor.userId, title: await docTitle(sql, v.document_id) });
         data.effectiveFrom = eff;
     } else if (action === 'retire') {
         const end = p.effectiveFrom ?? todayISO();
@@ -498,14 +519,23 @@ async function decideReviewTx(
     const autoPublish = opts.autoPublish ?? (await loadSetting(sql, 'auto_publish', false, tenant)) === true;
     if (!autoPublish) return { outcome: 'approved', stage: t.stage, status: 'approved' };
     // Never backdate: if the requested date has passed while in review, publish effective today.
+    // Never waive the change-notice period either: shift to the earliest date it allows.
     const today = todayISO();
-    const eff = t.req_effective_from && t.req_effective_from > today ? t.req_effective_from : today;
-    const note = t.req_effective_from && t.req_effective_from < today ? ` (requested ${t.req_effective_from} had passed)` : '';
+    const v0 = await getVersion(sql, t.version_id, tenant);
+    const prior = await priorPublished(sql, v0);
+    const noticeDays = Math.max(0, Number(await loadSetting(sql, 'notice_period_days', 0, tenant)) || 0);
+    const floor = prior ? earliestEffective(today, noticeDays) : today;
+    const eff = t.req_effective_from && t.req_effective_from > floor ? t.req_effective_from : floor;
+    const note = t.req_effective_from && t.req_effective_from < floor ? ` (requested ${t.req_effective_from} ${t.req_effective_from < today ? 'had passed' : `was inside the ${noticeDays}-day notice period`})` : '';
     try {
-        const v = await getVersion(sql, t.version_id, tenant);
+        const v = v0;
         if (sql.inTransaction) await sql`SAVEPOINT auto_publish`;
         try {
             await publish(sql, v, eff, opts.embed);
+            const summary = plainSummary(v.change_summary) || (prior ? `Updated to version ${v.version_label}. See the redline for details.` : 'New policy published.');
+            await sql`UPDATE policy_version SET change_summary = ${summary} WHERE id = ${v.id}`;
+            await recordChangeNotice(sql, { tenantId: tenant, documentId: v.document_id, versionId: v.id, priorVersionId: prior?.id ?? null, summary,
+                effectiveFrom: eff, noticeDays, publishedBy: actor.userId, title: await docTitle(sql, v.document_id) });
         } catch (e) {
             if (sql.inTransaction) await sql`ROLLBACK TO SAVEPOINT auto_publish`;
             throw e;
@@ -516,6 +546,17 @@ async function decideReviewTx(
         await log('publish_failed', e?.message ?? String(e));
         return { outcome: 'approved', stage: t.stage, status: 'approved', publishError: e?.message ?? String(e) };
     }
+}
+
+async function priorPublished(sql: Sql, v: any): Promise<{ id: string } | null> {
+    const r = await sql`SELECT id FROM policy_version WHERE document_id = ${v.document_id} AND status = 'published' AND id <> ${v.id}
+                        ORDER BY effective_from DESC NULLS LAST LIMIT 1`;
+    return r[0] ?? null;
+}
+
+async function docTitle(sql: Sql, documentId: string): Promise<string> {
+    const r = await sql`SELECT title FROM policy_document WHERE id = ${documentId}`;
+    return r[0]?.title ?? 'Policy';
 }
 
 async function publish(sql: Sql, v: any, effectiveFrom: string, embed?: (t: string) => Promise<number[]>) {

@@ -7,8 +7,9 @@
 import { createRequire } from 'node:module';
 import { getSql } from './db';
 import type { Profile } from './authz';
+import { DEFAULT_SLA_HOURS } from './hr/sensitive';
 
-export type EscalationReason = 'low_confidence' | 'contradiction' | 'no_context' | 'user_request';
+export type EscalationReason = 'low_confidence' | 'contradiction' | 'no_context' | 'user_request' | 'sensitive_topic';
 
 export interface CreateTicketInput {
     question: string;
@@ -17,18 +18,35 @@ export interface CreateTicketInput {
     qaId?: string | null;
     draftAnswer?: string | null;
     confidence?: number | null;
+    tenantId?: string | null;
+    /** Sensitive-topic category (harassment, ...); null for ordinary escalations. */
+    category?: string | null;
+    priority?: 'low' | 'normal' | 'high' | 'urgent';
+    slaHours?: number;
+    sensitive?: boolean;
 }
 
 export async function createTicket(t: CreateTicketInput): Promise<string> {
     const sql = getSql();
+    const due = new Date(Date.now() + (t.slaHours ?? DEFAULT_SLA_HOURS) * 3600_000).toISOString();
     const rows = await sql`
-        INSERT INTO escalation_ticket (qa_id, user_id, question, draft_answer, reason, confidence)
-        VALUES (${t.qaId ?? null}, ${t.userId ?? null}, ${t.question}, ${t.draftAnswer ?? null},
-                ${t.reason}, ${t.confidence ?? null})
+        INSERT INTO escalation_ticket (tenant_id, qa_id, user_id, question, draft_answer, reason, confidence, category, priority, sla_due_at, sensitive)
+        VALUES (${t.tenantId || 'default'}, ${t.qaId ?? null}, ${t.userId ?? null}, ${t.question}, ${t.draftAnswer ?? null},
+                ${t.reason}, ${t.confidence ?? null}, ${t.category ?? null}, ${t.priority ?? 'normal'}, ${due}::timestamptz, ${!!t.sensitive})
         RETURNING id`;
     const id = rows[0].id as string;
     await notify(id, t).catch((e) => console.warn('[escalation] email failed:', e?.message ?? e));
     return id;
+}
+
+/** Privacy: the email carries only a link and the category — never the question, draft answer or user identity. */
+export function escalationEmail(id: string, t: Pick<CreateTicketInput, 'category' | 'reason' | 'priority'>, appUrl = process.env.APP_URL ?? '') {
+    const category = t.category ? t.category.replace(/_/g, ' ') : String(t.reason).replace(/_/g, ' ');
+    const link = `${appUrl.replace(/\/$/, '')}/#escalations?ticket=${id}`;
+    return {
+        subject: `[PolicyPal] ${t.priority === 'urgent' || t.priority === 'high' ? `${t.priority.toUpperCase()} ` : ''}escalation: ${category}`,
+        body: `A new escalation ticket needs attention.\n\nCategory: ${category}\nOpen ticket: ${link}\n\nDetails are only available in PolicyPal to authorised HR staff.`,
+    };
 }
 
 async function notify(id: string, t: CreateTicketInput): Promise<void> {
@@ -37,12 +55,13 @@ async function notify(id: string, t: CreateTicketInput): Promise<void> {
     const req = createRequire(import.meta.url);
     const ses = req(['@aws-sdk', 'client-sesv2'].join('/'));
     const client = new ses.SESv2Client({ region: process.env.AWS_REGION });
+    const m = escalationEmail(id, t);
     await client.send(new ses.SendEmailCommand({
         FromEmailAddress: process.env.ESCALATION_FROM || to,
         Destination: { ToAddresses: [to] },
         Content: { Simple: {
-            Subject: { Data: `[PolicyPal] Escalation ${id.slice(0, 8)} (${t.reason})` },
-            Body: { Text: { Data: `Question: ${t.question}\nReason: ${t.reason}\nConfidence: ${t.confidence ?? 'n/a'}\nUser: ${t.userId ?? 'unknown'}\nTicket: ${id}\n\nDraft answer:\n${t.draftAnswer ?? '(none)'}` } },
+            Subject: { Data: m.subject },
+            Body: { Text: { Data: m.body } },
         } },
     }));
 }

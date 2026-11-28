@@ -2,6 +2,7 @@ import { getSql } from '../common/db';
 import { takeSnapshot } from '../common/governance/scorecard';
 import { toneSweep } from '../common/authoring/tone-store';
 import { purgeQaLog } from '../common/qa-retention';
+import { sendAckReminders } from '../common/hr/acks';
 
 export const handler = async () => {
     const sql = getSql() as any;
@@ -20,6 +21,13 @@ export const handler = async () => {
         console.log('nightly qa purge', JSON.stringify(purge));
     } catch (e) {
         console.error('nightly qa purge failed', e);
+    }
+    // Acknowledgement reminders (one per user/campaign per ack_reminder_days window).
+    try {
+        const rem = await sendAckReminders(sql);
+        console.log('nightly ack reminders', JSON.stringify(rem));
+    } catch (e) {
+        console.error('nightly ack reminders failed', e);
     }
     return { ok: true };
 };
