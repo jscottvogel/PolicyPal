@@ -8,6 +8,9 @@ import { ChainProgress, TierChip, TIER_TONE } from '../Reviews/ReviewParts';
 import { ChainEditor } from '../Settings/ChainEditor';
 import TonePanel, { ToneScore } from '../Authoring/TonePanel';
 import { OverrideRequestBox } from '../Overrides/OverridePanel';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { useI18n } from '../../i18n';
 
 const AiDraftModal = lazy(() => import('../Authoring/AiDraftModal'));
 const TemplateGallery = lazy(() => import('../Templates/TemplateGallery'));
@@ -20,32 +23,62 @@ const TIERS = ['low', 'standard', 'high', 'critical'];
 
 /* ---------------------------------- Reader (employee / reviewer) ---------------------------------- */
 
-function PolicyReader() {
-  const docs = useApi('library.listDocuments', {});
-  const [q, setQ] = useState('');
-  const [doc, setDoc] = useState(null);
-  if (doc) return <DocumentView doc={doc} simple backLabel="← Policies" onBack={() => setDoc(null)} />;
+/** Approved translation of a published version, always labelled as non-authoritative with a way back to English. */
+function TranslatedPolicy({ doc, lang, onBack, onOriginal }) {
+  const { t } = useI18n();
+  const s = useApi('translations.forVersion', { versionId: doc.currentVersion.id, lang });
   return (
     <section className="fade-in">
-      <PageHeader title="Policies" subtitle="The current, published policies that apply to you">
-        <input id="policies-search" className="search" type="search" placeholder="Search policies…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <PageHeader title={doc.title} subtitle={`v${doc.currentVersion.versionLabel}`}>
+        <button type="button" id="reader-back" className="btn btn-ghost" onClick={onBack}>{t('policies.back')}</button>
+        <button type="button" id="reader-original" className="btn btn-secondary" onClick={onOriginal}>{t('translation.showOriginal')}</button>
       </PageHeader>
-      <AsyncView state={docs} emptyIcon="📚" emptyTitle="No published policies yet">
+      <div className="banner banner-amber" role="note" data-testid="translation-notice">{t('translation.banner')}</div>
+      <AsyncView state={s} emptyTitle={t('translation.none')}>
+        {(tr) => <article className="glass panel markdown" lang={tr.lang}><ReactMarkdown remarkPlugins={[remarkGfm]}>{tr.markdown}</ReactMarkdown></article>}
+      </AsyncView>
+    </section>
+  );
+}
+
+function PolicyReader() {
+  const { t, lang } = useI18n();
+  const docs = useApi('library.listDocuments', {});
+  const avail = useApi('translations.available', { lang }, { skip: lang === 'en' });
+  const [q, setQ] = useState('');
+  const [doc, setDoc] = useState(null);
+  const [translated, setTranslated] = useState(false);
+  const has = (d) => lang !== 'en' && (avail.data || []).includes(d.currentVersion?.id);
+  if (doc && translated && has(doc)) return <TranslatedPolicy doc={doc} lang={lang} onBack={() => setDoc(null)} onOriginal={() => setTranslated(false)} />;
+  if (doc) return (
+    <>
+      {has(doc) && (
+        <div className="row-end"><button type="button" id="reader-translated" className="btn btn-secondary btn-sm" onClick={() => setTranslated(true)}>{t('translation.showTranslation')}</button></div>
+      )}
+      <DocumentView doc={doc} simple backLabel={t('policies.back')} onBack={() => setDoc(null)} />
+    </>
+  );
+  return (
+    <section className="fade-in">
+      <PageHeader title={t('policies.title')} subtitle={t('policies.subtitle')}>
+        <input id="policies-search" className="search" type="search" placeholder={t('policies.search')} aria-label={t('policies.search')} value={q} onChange={(e) => setQ(e.target.value)} />
+      </PageHeader>
+      <AsyncView state={docs} emptyIcon="📚" emptyTitle={t('policies.empty')}>
         {(list) => {
           const shown = list.filter((d) => d.currentVersion?.status === 'published')
             .filter((d) => !q || `${d.title} ${d.department ?? ''}`.toLowerCase().includes(q.toLowerCase()));
           return shown.length ? (
             <div className="card-grid">
               {shown.map((d) => (
-                <button type="button" key={d.id} id={`policy-${d.id}`} className="doc-card glass" onClick={() => setDoc(d)}>
-                  <div className="doc-card-top"><span className="doc-icon" aria-hidden="true">📄</span><Chip tone="green">v{d.currentVersion.versionLabel}</Chip></div>
+                <button type="button" key={d.id} id={`policy-${d.id}`} className="doc-card glass" onClick={() => { setDoc(d); setTranslated(has(d)); }}>
+                  <div className="doc-card-top"><span className="doc-icon" aria-hidden="true">📄</span><Chip tone="green">v{d.currentVersion.versionLabel}</Chip>{has(d) && <Chip tone="indigo">{t('translation.available')}</Chip>}</div>
                   <h2 className="doc-title">{d.title}</h2>
-                  <p className="muted small">{d.department || 'General'}{d.jurisdictions?.length ? ` · ${d.jurisdictions.join(', ')}` : ''}</p>
-                  {d.currentVersion.effectiveFrom && <p className="small muted">Effective {fmtDate(d.currentVersion.effectiveFrom)}</p>}
+                  <p className="muted small">{d.department || t('policies.general')}{d.jurisdictions?.length ? ` · ${d.jurisdictions.join(', ')}` : ''}</p>
+                  {d.currentVersion.effectiveFrom && <p className="small muted">{t('policies.effective', { date: fmtDate(d.currentVersion.effectiveFrom) })}</p>}
                 </button>
               ))}
             </div>
-          ) : <p className="muted">No policies match “{q}”.</p>;
+          ) : <p className="muted">{t('policies.noMatch', { q })}</p>;
         }}
       </AsyncView>
     </section>

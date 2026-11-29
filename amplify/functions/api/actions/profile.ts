@@ -3,22 +3,38 @@ import { ensureProfile, upsertProfile } from '../../common/escalation';
 
 const ROLES = ['Employee', 'Manager', 'HR', 'Admin'];
 
-/** ABAC-relevant fields: drive which clauses a user may read, so only HR admins may set them. */
-export const HR_ONLY_FIELDS = ['role', 'department', 'jurisdiction', 'hireDate', 'attributes'] as const;
+/** ABAC-relevant fields: drive which clauses a user may read, so only HR admins may set them. managerId drives Team visibility. */
+export const HR_ONLY_FIELDS = ['role', 'department', 'jurisdiction', 'hireDate', 'attributes', 'managerId'] as const;
 /** Fields an employee may change on their own profile. */
-export const SELF_FIELDS = ['displayName', 'notificationPrefs'] as const;
+export const SELF_FIELDS = ['displayName', 'notificationPrefs', 'preferredLanguage'] as const;
+export const LANGUAGES = ['en', 'es'] as const;
 
 const has = (p: any, k: string) => p != null && Object.prototype.hasOwnProperty.call(p, k) && p[k] !== undefined && p[k] !== null && p[k] !== '';
 
 const displayFields = (p: any) => {
-    const out: { displayName?: string | null; notificationPrefs?: unknown } = {};
+    const out: { displayName?: string | null; notificationPrefs?: unknown; preferredLanguage?: string } = {};
     if (has(p, 'displayName')) out.displayName = String(p.displayName).trim().slice(0, 120) || null;
     if (p?.notificationPrefs !== undefined) {
         if (typeof p.notificationPrefs !== 'object' || Array.isArray(p.notificationPrefs)) throw new UserError('invalid notificationPrefs');
         out.notificationPrefs = p.notificationPrefs;
     }
+    if (has(p, 'preferredLanguage')) {
+        const l = String(p.preferredLanguage).toLowerCase();
+        if (!(LANGUAGES as readonly string[]).includes(l)) throw new UserError(`unsupported language: ${p.preferredLanguage}`);
+        out.preferredLanguage = l;
+    }
     return out;
 };
+
+/** undefined = not sent (keep); '' or null = clear; otherwise a user id (sub) that is not the user themself. */
+export function managerIdField(p: any, userId: string): string | null | undefined {
+    if (!p || !Object.prototype.hasOwnProperty.call(p, 'managerId') || p.managerId === undefined) return undefined;
+    const v = p.managerId === null ? '' : String(p.managerId).trim();
+    if (!v) return null;
+    if (v.length > 128) throw new UserError('invalid managerId');
+    if (v === userId) throw new UserError('a user cannot be their own manager');
+    return v;
+}
 
 /** HR admin update of any user's ABAC fields (+ display fields). */
 async function adminUpdate(p: any, ctx: ActionContext) {
@@ -40,6 +56,7 @@ async function adminUpdate(p: any, ctx: ActionContext) {
         jurisdiction: has(p, 'jurisdiction') ? String(p.jurisdiction).toUpperCase() : null,
         hireDate: has(p, 'hireDate') ? p.hireDate : null,
         attributes: p?.attributes,
+        managerId: managerIdField(p, userId),
         ...displayFields(p),
         source,
         updatedBy: ctx.email ?? ctx.userId,
@@ -76,6 +93,7 @@ export const actions: Record<string, ActionHandler> = {
                 if (k === 'role') return String(p.role).toLowerCase() === String(cur.role ?? 'Employee').toLowerCase();
                 if (k === 'jurisdiction') return String(p.jurisdiction).toUpperCase() === String(cur.jurisdiction ?? '').toUpperCase();
                 if (k === 'hireDate') return String(p.hireDate).slice(0, 10) === String(cur.hireDate ?? '');
+                if (k === 'managerId') return String(p.managerId ?? '') === String(cur.managerId ?? '');
                 return String(p[k]) === String(cur[k] ?? '');
             };
             const changed = blocked.filter((k) => !same(k));

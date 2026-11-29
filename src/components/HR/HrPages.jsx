@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { callApi, mutate } from '../../lib/api';
 import { useApi, PageHeader, AsyncView, Chip, Modal, fmtDate, Loading, ErrorBox } from '../ui';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { useI18n } from '../../i18n';
 
 const STATUS_TONE = { acknowledged: 'green', opened: 'indigo', pending: 'slate', overdue: 'red' };
 const TICKET_TONE = { open: 'amber', in_progress: 'indigo', resolved: 'green', dismissed: 'slate' };
@@ -9,16 +12,26 @@ const campaignFromHash = () => new URLSearchParams(location.hash.split('?')[1] |
 
 /** Full-text reader: the Acknowledge button unlocks only after scrolling to the end. */
 function AckReader({ campaignId, onClose, onDone }) {
+  const { t, lang } = useI18n();
   const [doc, setDoc] = useState(null);
   const [error, setError] = useState(null);
   const [atEnd, setAtEnd] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Approved translation (never drafts). English stays the authoritative text that is acknowledged.
+  const [tr, setTr] = useState(null);
+  const [showTr, setShowTr] = useState(false);
   const bodyRef = useRef(null);
   const sentEnd = useRef(false);
 
   useEffect(() => {
     mutate('acks.open', { campaignId }).then((d) => { setDoc(d); if (d?.ack?.read_to_end_at) { setAtEnd(true); sentEnd.current = true; } }).catch((e) => setError(e.message));
   }, [campaignId]);
+  useEffect(() => {
+    if (lang === 'en' || !doc?.versionId) { setTr(null); setShowTr(false); return; }
+    callApi('translations.forVersion', { versionId: doc.versionId, lang })
+      .then((r) => { setTr(r || null); setShowTr(!!r); })
+      .catch(() => setTr(null));
+  }, [doc?.versionId, lang]);
 
   const onScroll = () => {
     const el = bodyRef.current;
@@ -37,25 +50,35 @@ function AckReader({ campaignId, onClose, onDone }) {
   };
 
   return (
-    <Modal open title={doc ? `${doc.title} · v${doc.versionLabel}` : 'Loading policy…'} onClose={onClose} id="ack-reader">
+    <Modal open title={doc ? `${doc.title} · v${doc.versionLabel}` : t('acks.loadingPolicy')} onClose={onClose} id="ack-reader">
       {error && <ErrorBox error={error} />}
       {!doc && !error && <Loading />}
       {doc && (
         <div className="ack-reader">
-          {doc.changeSummary && <div className="banner banner-indigo" role="note"><strong>What changed:</strong> {doc.changeSummary}</div>}
-          <div className="ack-body" ref={bodyRef} onScroll={onScroll} tabIndex={0} aria-label="Full policy text">
-            {doc.clauses.map((c) => (
+          {doc.changeSummary && <div className="banner banner-indigo" role="note"><strong>{t('acks.whatChanged')}</strong> {doc.changeSummary}</div>}
+          {tr && (
+            <div className="translation-bar">
+              {showTr && <div className="banner banner-amber" role="note" data-testid="translation-notice">{t('translation.banner')}</div>}
+              <button type="button" id="ack-toggle-translation" className="btn btn-ghost btn-sm" onClick={() => setShowTr((x) => !x)}>
+                {showTr ? t('translation.showOriginal') : t('translation.showTranslation')}
+              </button>
+            </div>
+          )}
+          <div className="ack-body" ref={bodyRef} onScroll={onScroll} tabIndex={0} aria-label={t('acks.fullText')} lang={showTr && tr ? tr.lang : 'en'}>
+            {showTr && tr ? (
+              <div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{tr.markdown}</ReactMarkdown></div>
+            ) : doc.clauses.map((c) => (
               <div key={c.clauseId} className={`ack-clause depth-${Math.min(c.depth || 0, 3)}`}>
                 {(c.num || c.heading) && <h4>{[c.num, c.heading].filter(Boolean).join(' ')}</h4>}
                 {c.text && <p>{c.text}</p>}
               </div>
             ))}
-            <div className="ack-end muted small">— End of policy —</div>
+            <div className="ack-end muted small">{t('acks.end')}</div>
           </div>
           <div className="modal-actions">
-            <span className="muted small">{atEnd ? '✓ You have reached the end of the policy.' : 'Scroll to the end to enable acknowledgement.'}</span>
+            <span className="muted small">{atEnd ? t('acks.reachedEnd') : t('acks.scrollToEnd')}</span>
             <button type="button" id="ack-confirm" className="btn btn-primary" disabled={!atEnd || busy || !!doc.ack?.acknowledged_at} onClick={ack}>
-              {doc.ack?.acknowledged_at ? 'Acknowledged' : busy ? 'Saving…' : 'I have read and acknowledge this policy'}
+              {doc.ack?.acknowledged_at ? t('acks.acknowledged') : busy ? t('common.saving') : t('acks.confirm')}
             </button>
           </div>
         </div>
@@ -65,6 +88,7 @@ function AckReader({ campaignId, onClose, onDone }) {
 }
 
 export function MyAcknowledgements() {
+  const { t } = useI18n();
   const s = useApi('acks.mine');
   const [openId, setOpenId] = useState(campaignFromHash());
   useEffect(() => {
@@ -75,8 +99,8 @@ export function MyAcknowledgements() {
   const pending = (s.data || []).filter((a) => !a.acknowledged_at).length;
   return (
     <div className="page">
-      <PageHeader title="Policies to acknowledge" subtitle={pending ? `${pending} awaiting your acknowledgement` : 'You are up to date'} />
-      <AsyncView state={s} emptyTitle="Nothing to acknowledge" emptyIcon="✅">
+      <PageHeader title={t('acks.title')} subtitle={pending ? t('acks.awaiting', { n: pending }) : t('acks.upToDate')} />
+      <AsyncView state={s} emptyTitle={t('acks.empty')} emptyIcon="✅">
         {(rows) => (
           <div className="card-grid">
             {rows.map((a) => {
@@ -85,15 +109,15 @@ export function MyAcknowledgements() {
                 <article key={a.id} className={`ack-card glass ${a.acknowledged_at ? 'done' : ''}`}>
                   <div className="ack-card-top">
                     <h3>{a.doc_title} <span className="muted">v{a.version_label}</span></h3>
-                    {a.acknowledged_at ? <Chip tone="green">Acknowledged</Chip> : overdue ? <Chip tone="red">Overdue</Chip> : <Chip tone="amber">Pending</Chip>}
+                    {a.acknowledged_at ? <Chip tone="green">{t('acks.acknowledged')}</Chip> : overdue ? <Chip tone="red">{t('acks.overdue')}</Chip> : <Chip tone="amber">{t('acks.pending')}</Chip>}
                   </div>
                   {a.change_summary && <p className="ack-summary">{a.change_summary}</p>}
                   <div className="ack-card-meta muted small">
-                    {a.due_date && <span>Due {a.due_date}</span>}
-                    {a.acknowledged_at && <span>Acknowledged {fmtDate(a.acknowledged_at)}</span>}
+                    {a.due_date && <span>{t('common.due', { date: a.due_date })}</span>}
+                    {a.acknowledged_at && <span>{t('acks.acknowledgedOn', { date: fmtDate(a.acknowledged_at) })}</span>}
                   </div>
                   <button type="button" id={`ack-open-${a.id}`} className={`btn ${a.acknowledged_at ? 'btn-ghost' : 'btn-primary'} btn-sm`} onClick={() => setOpenId(a.id)}>
-                    {a.acknowledged_at ? 'Read again' : 'Read & acknowledge'}
+                    {a.acknowledged_at ? t('acks.readAgain') : t('acks.readAndAck')}
                   </button>
                 </article>
               );
@@ -107,22 +131,23 @@ export function MyAcknowledgements() {
 }
 
 export function MyTickets() {
+  const { t: tt } = useI18n();
   const s = useApi('escalations.mine');
   return (
     <div className="page">
-      <PageHeader title="My HR tickets" subtitle="Questions you escalated, or that were routed to HR, and where they stand" />
-      <AsyncView state={s} emptyTitle="No tickets" emptyIcon="🎫">
+      <PageHeader title={tt('tickets.title')} subtitle={tt('tickets.subtitle')} />
+      <AsyncView state={s} emptyTitle={tt('tickets.empty')} emptyIcon="🎫">
         {(rows) => (
           <div className="table-wrap glass">
             <table className="table">
-              <thead><tr><th>Ticket</th><th>Topic</th><th>Status</th><th>Expected response</th><th>Opened</th></tr></thead>
+              <thead><tr><th>{tt('tickets.ticket')}</th><th>{tt('tickets.topic')}</th><th>{tt('tickets.status')}</th><th>{tt('tickets.expected')}</th><th>{tt('tickets.opened')}</th></tr></thead>
               <tbody>
                 {rows.map((t) => (
                   <tr key={t.id} id={`ticket-${t.id}`}>
                     <td><span className="mono">{t.id.slice(0, 8)}</span><div className="muted small ticket-q">{t.question}</div></td>
                     <td>{t.category ? <Chip tone={PRIORITY_TONE[t.priority] || 'slate'}>{t.category.replace(/_/g, ' ')}</Chip> : <span className="muted">{String(t.reason).replace(/_/g, ' ')}</span>}</td>
-                    <td><Chip tone={TICKET_TONE[t.status]}>{t.status.replace('_', ' ')}</Chip>{t.resolution && <div className="muted small">{t.resolution}</div>}</td>
-                    <td>{t.status === 'resolved' || t.status === 'dismissed' ? fmtDate(t.resolved_at) : t.sla_due_at ? `by ${String(t.sla_due_at).slice(0, 16).replace('T', ' ')}` : '—'}</td>
+                    <td><Chip tone={TICKET_TONE[t.status]}>{tt(`tickets.statuses.${t.status}`)}</Chip>{t.resolution && <div className="muted small">{t.resolution}</div>}</td>
+                    <td>{t.status === 'resolved' || t.status === 'dismissed' ? fmtDate(t.resolved_at) : t.sla_due_at ? tt('tickets.by', { date: String(t.sla_due_at).slice(0, 16).replace('T', ' ') }) : '—'}</td>
                     <td>{fmtDate(t.created_at)}</td>
                   </tr>
                 ))}

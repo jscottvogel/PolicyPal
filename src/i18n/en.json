@@ -1,0 +1,85 @@
+{
+  "lang": { "label": "Language", "en": "English", "es": "Español" },
+  "nav": {
+    "sections": { "Workspace": "Workspace", "Governance": "Governance", "Account": "Account" },
+    "dashboard": "Dashboard", "chat": "Ask", "policies": "Policies", "acknowledgements": "My Acknowledgements",
+    "tickets": "My Tickets", "exceptions": "Exceptions", "team": "My Team", "my-reviews": "My Reviews", "reviews": "Reviews",
+    "ack-admin": "Acknowledgements", "compliance": "Compliance", "settings": "Settings", "profile": "Profile",
+    "waiting": "{n} waiting"
+  },
+  "sidebar": {
+    "closeMenu": "Close menu", "lightMode": "☀ Light mode", "darkMode": "☾ Dark mode", "toggleTheme": "Toggle color theme",
+    "signOut": "Sign Out", "admin": "Admin", "reviewer": "Reviewer", "manager": "Manager"
+  },
+  "common": { "loading": "Loading…", "saving": "Saving…", "close": "Close", "due": "Due {date}", "none": "—" },
+  "chat": {
+    "title": "Ask PolicyPal",
+    "subtitle": "Clause-grounded answers with version-aware citations",
+    "welcome": "Hello! I'm **PolicyPal**. Ask me anything about your company policies — every answer is grounded in clause-level citations.",
+    "s0": "How many PTO days do I accrue per year?",
+    "s1": "What is the remote work policy for my state?",
+    "s2": "Who approves expense reports over $5,000?",
+    "asOf": "As of", "today": "Today", "thinking": "Thinking…",
+    "noResponse": "I couldn't generate a response.",
+    "error": "Sorry, I encountered an error. Please try again.",
+    "rateLimited": "You've reached the question limit for now. Please try again later.",
+    "hrError": "Could not contact HR: {message}",
+    "placeholder": "Ask me anything...", "inputLabel": "Ask a policy question", "send": "Send message",
+    "privacyLink": "🔒 Privacy & logging", "keptDays": "Chats kept {days} days"
+  },
+  "msg": {
+    "escalated": "⚠ This question was escalated to HR", "ticket": "ticket",
+    "confidence": "{pct}% confidence", "confidenceTitle": "Answer confidence", "asOf": "as of {date}",
+    "contactingHr": "Contacting HR…", "hrOpened": "HR ticket {id} opened", "talkToHr": "🙋 Talk to HR",
+    "sources": "Sources", "source": "Source", "via": "via {edge}", "effective": "effective {date}"
+  },
+  "privacy": {
+    "title": "Before you ask: privacy & logging",
+    "loggedTitle": "Your questions are logged.", "loggedBody": "Each question and answer is stored so HR can improve policies and check answers are correct.",
+    "keptTitle": "Kept for {days} days.", "keptBody": "Logs are deleted automatically after that, unless they are linked to an open HR ticket or a legal hold.",
+    "whoTitle": "Who can see them.",
+    "sensitiveTitle": "Sensitive topics go to a person.", "sensitiveBody": "Questions about harassment, discrimination, safety, medical leave and similar issues open a confidential HR ticket.",
+    "hrContact": "HR contact", "hotline": "Anonymous ethics hotline",
+    "accept": "I understand — start chatting", "accepted": "Accepted {date}",
+    "acceptError": "Could not record acceptance: {message}"
+  },
+  "notif": {
+    "title": "Notifications", "unread": "{n} unread notifications", "markAll": "Mark all read", "empty": "You're all caught up."
+  },
+  "acks": {
+    "title": "Policies to acknowledge", "awaiting": "{n} awaiting your acknowledgement", "upToDate": "You are up to date",
+    "empty": "Nothing to acknowledge", "acknowledged": "Acknowledged", "overdue": "Overdue", "pending": "Pending", "opened": "Opened",
+    "acknowledgedOn": "Acknowledged {date}", "readAgain": "Read again", "readAndAck": "Read & acknowledge",
+    "loadingPolicy": "Loading policy…", "whatChanged": "What changed:", "fullText": "Full policy text", "end": "— End of policy —",
+    "reachedEnd": "✓ You have reached the end of the policy.", "scrollToEnd": "Scroll to the end to enable acknowledgement.",
+    "confirm": "I have read and acknowledge this policy"
+  },
+  "translation": {
+    "showTranslation": "Ver en español", "showOriginal": "Show English original",
+    "banner": "This is a translation provided for convenience. The English version is the official policy; if there is any difference, the English version controls.",
+    "available": "Translation available", "none": "No approved translation is available."
+  },
+  "policies": {
+    "title": "Policies", "subtitle": "The current, published policies that apply to you", "search": "Search policies…",
+    "empty": "No published policies yet", "noMatch": "No policies match “{q}”.", "general": "General", "effective": "Effective {date}",
+    "back": "← Policies"
+  },
+  "tickets": {
+    "title": "My HR tickets", "subtitle": "Questions you escalated, or that were routed to HR, and where they stand", "empty": "No tickets",
+    "ticket": "Ticket", "topic": "Topic", "status": "Status", "expected": "Expected response", "opened": "Opened", "by": "by {date}",
+    "statuses": { "open": "open", "in_progress": "in progress", "resolved": "resolved", "dismissed": "dismissed" }
+  },
+  "team": {
+    "title": "My team", "subtitle": "Acknowledgement status, overdue items and exceptions for your direct reports",
+    "noReports": "No direct reports yet", "noReportsHelp": "HR sets who reports to you. Contact HR if your team is missing.",
+    "reports": "Direct reports", "outstanding": "{n} outstanding", "allDone": "All done",
+    "campaigns": "Acknowledgement campaigns", "noCampaigns": "No active campaigns include your team.",
+    "ofAcknowledged": "{a} of {t} acknowledged", "overdueCount": "{n} overdue",
+    "overdue": "Overdue acknowledgements", "noOverdue": "Nothing overdue. 🎉",
+    "exceptions": "Team exceptions", "noExceptions": "No exception requests from your team.",
+    "remind": "Remind", "remindAll": "Remind outstanding", "reminded": "Reminder sent", "remindedN": "Sent {n} reminder(s).",
+    "employee": "Employee", "policy": "Policy", "status": "Status", "expires": "Expires", "risk": "Risk", "requested": "Requested",
+    "guide": "Manager guide", "guideHelp": "Guidance HR has marked for people managers.", "noGuide": "HR hasn't published manager guidance yet.",
+    "forbidden": "The Team page is available to people managers."
+  }
+}

@@ -86,6 +86,8 @@ const rowToProfile = (r: Record<string, any>): Profile & Record<string, any> => 
     source: r.source ?? 'manual',
     updatedBy: r.updated_by ?? null,
     updatedAt: r.updated_at,
+    managerId: r.manager_id ?? null,
+    preferredLanguage: r.preferred_language ?? 'en',
 });
 
 export async function getProfile(userId: string) {
@@ -106,12 +108,15 @@ export async function ensureProfile(id: Identity) {
 }
 
 export async function upsertProfile(userId: string, p: { email?: string | null; role?: string | null; department?: string | null; jurisdiction?: string | null; hireDate?: string | null; attributes?: unknown;
-    displayName?: string | null; notificationPrefs?: unknown; source?: 'manual' | 'sync'; updatedBy?: string | null }) {
+    displayName?: string | null; notificationPrefs?: unknown; source?: 'manual' | 'sync'; updatedBy?: string | null;
+    /** undefined = keep, null = clear. */
+    managerId?: string | null; preferredLanguage?: string | null }) {
     const rows = await getSql()`
-        INSERT INTO employee_profile (user_id, email, role, department, jurisdiction, hire_date, attributes, display_name, notification_prefs, source, updated_by, updated_at)
+        INSERT INTO employee_profile (user_id, email, role, department, jurisdiction, hire_date, attributes, display_name, notification_prefs, source, updated_by, updated_at, manager_id, preferred_language)
         VALUES (${userId}, ${p.email ?? null}, ${p.role ?? 'Employee'}, ${p.department ?? null},
                 ${p.jurisdiction ?? null}, ${p.hireDate ?? null}, ${JSON.stringify(p.attributes ?? {})}::jsonb,
-                ${p.displayName ?? null}, ${JSON.stringify(p.notificationPrefs ?? {})}::jsonb, ${p.source ?? 'manual'}, ${p.updatedBy ?? null}, now())
+                ${p.displayName ?? null}, ${JSON.stringify(p.notificationPrefs ?? {})}::jsonb, ${p.source ?? 'manual'}, ${p.updatedBy ?? null}, now(),
+                ${p.managerId ?? null}, ${p.preferredLanguage ?? 'en'})
         ON CONFLICT (user_id) DO UPDATE SET
             email        = COALESCE(EXCLUDED.email, employee_profile.email),
             role         = COALESCE(${p.role ?? null}, employee_profile.role),
@@ -123,6 +128,8 @@ export async function upsertProfile(userId: string, p: { email?: string | null; 
             notification_prefs = CASE WHEN ${p.notificationPrefs === undefined} THEN employee_profile.notification_prefs ELSE EXCLUDED.notification_prefs END,
             source       = CASE WHEN ${p.source === undefined} THEN employee_profile.source ELSE EXCLUDED.source END,
             updated_by   = COALESCE(${p.updatedBy ?? null}, employee_profile.updated_by),
+            manager_id   = CASE WHEN ${p.managerId === undefined} THEN employee_profile.manager_id ELSE EXCLUDED.manager_id END,
+            preferred_language = COALESCE(${p.preferredLanguage ?? null}, employee_profile.preferred_language),
             updated_at   = now()
         RETURNING *`;
     return rowToProfile(rows[0]);

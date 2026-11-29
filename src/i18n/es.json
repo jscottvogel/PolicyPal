@@ -1,0 +1,85 @@
+{
+  "lang": { "label": "Idioma", "en": "English", "es": "Español" },
+  "nav": {
+    "sections": { "Workspace": "Espacio de trabajo", "Governance": "Gobernanza", "Account": "Cuenta" },
+    "dashboard": "Panel", "chat": "Preguntar", "policies": "Políticas", "acknowledgements": "Mis confirmaciones",
+    "tickets": "Mis casos", "exceptions": "Excepciones", "team": "Mi equipo", "my-reviews": "Mis revisiones", "reviews": "Revisiones",
+    "ack-admin": "Confirmaciones", "compliance": "Cumplimiento", "settings": "Configuración", "profile": "Perfil",
+    "waiting": "{n} pendientes"
+  },
+  "sidebar": {
+    "closeMenu": "Cerrar menú", "lightMode": "☀ Modo claro", "darkMode": "☾ Modo oscuro", "toggleTheme": "Cambiar tema de color",
+    "signOut": "Cerrar sesión", "admin": "Administrador", "reviewer": "Revisor", "manager": "Gerente"
+  },
+  "common": { "loading": "Cargando…", "saving": "Guardando…", "close": "Cerrar", "due": "Vence el {date}", "none": "—" },
+  "chat": {
+    "title": "Pregúntele a PolicyPal",
+    "subtitle": "Respuestas basadas en cláusulas, con citas de la versión vigente",
+    "welcome": "¡Hola! Soy **PolicyPal**. Pregúnteme lo que quiera sobre las políticas de su empresa: cada respuesta se basa en citas de cláusulas concretas.",
+    "s0": "¿Cuántos días de vacaciones pagadas acumulo al año?",
+    "s1": "¿Cuál es la política de trabajo remoto en mi estado?",
+    "s2": "¿Quién aprueba los informes de gastos de más de $5,000?",
+    "asOf": "A fecha de", "today": "Hoy", "thinking": "Pensando…",
+    "noResponse": "No pude generar una respuesta.",
+    "error": "Lo sentimos, se produjo un error. Inténtelo de nuevo.",
+    "rateLimited": "Ha alcanzado el límite de preguntas por ahora. Inténtelo de nuevo más tarde.",
+    "hrError": "No se pudo contactar a RR. HH.: {message}",
+    "placeholder": "Pregúnteme lo que quiera...", "inputLabel": "Haga una pregunta sobre las políticas", "send": "Enviar mensaje",
+    "privacyLink": "🔒 Privacidad y registros", "keptDays": "Los chats se conservan {days} días"
+  },
+  "msg": {
+    "escalated": "⚠ Esta pregunta se remitió a RR. HH.", "ticket": "caso",
+    "confidence": "{pct}% de confianza", "confidenceTitle": "Confianza de la respuesta", "asOf": "a fecha de {date}",
+    "contactingHr": "Contactando a RR. HH.…", "hrOpened": "Caso de RR. HH. {id} abierto", "talkToHr": "🙋 Hablar con RR. HH.",
+    "sources": "Fuentes", "source": "Fuente", "via": "vía {edge}", "effective": "vigente desde {date}"
+  },
+  "privacy": {
+    "title": "Antes de preguntar: privacidad y registros",
+    "loggedTitle": "Sus preguntas se registran.", "loggedBody": "Cada pregunta y respuesta se guarda para que RR. HH. pueda mejorar las políticas y comprobar que las respuestas sean correctas.",
+    "keptTitle": "Se conservan {days} días.", "keptBody": "Después se eliminan automáticamente, salvo que estén vinculados a un caso abierto de RR. HH. o a una retención legal.",
+    "whoTitle": "Quién puede verlos.",
+    "sensitiveTitle": "Los temas delicados los atiende una persona.", "sensitiveBody": "Las preguntas sobre acoso, discriminación, seguridad, licencias médicas y temas similares abren un caso confidencial con RR. HH.",
+    "hrContact": "Contacto de RR. HH.", "hotline": "Línea ética anónima",
+    "accept": "Entendido: empezar a chatear", "accepted": "Aceptado el {date}",
+    "acceptError": "No se pudo registrar la aceptación: {message}"
+  },
+  "notif": {
+    "title": "Notificaciones", "unread": "{n} notificaciones sin leer", "markAll": "Marcar todo como leído", "empty": "No tiene nada pendiente."
+  },
+  "acks": {
+    "title": "Políticas por confirmar", "awaiting": "{n} pendientes de su confirmación", "upToDate": "Está al día",
+    "empty": "Nada que confirmar", "acknowledged": "Confirmada", "overdue": "Vencida", "pending": "Pendiente", "opened": "Abierta",
+    "acknowledgedOn": "Confirmada el {date}", "readAgain": "Volver a leer", "readAndAck": "Leer y confirmar",
+    "loadingPolicy": "Cargando política…", "whatChanged": "Qué cambió:", "fullText": "Texto completo de la política", "end": "— Fin de la política —",
+    "reachedEnd": "✓ Ha llegado al final de la política.", "scrollToEnd": "Desplácese hasta el final para poder confirmar.",
+    "confirm": "He leído esta política y confirmo su recepción"
+  },
+  "translation": {
+    "showTranslation": "Ver en español", "showOriginal": "Ver el original en inglés",
+    "banner": "Esta es una traducción de cortesía. La versión en inglés es la política oficial; si hay alguna diferencia, prevalece la versión en inglés.",
+    "available": "Traducción disponible", "none": "No hay una traducción aprobada disponible."
+  },
+  "policies": {
+    "title": "Políticas", "subtitle": "Las políticas vigentes y publicadas que le aplican", "search": "Buscar políticas…",
+    "empty": "Aún no hay políticas publicadas", "noMatch": "Ninguna política coincide con “{q}”.", "general": "General", "effective": "Vigente desde {date}",
+    "back": "← Políticas"
+  },
+  "tickets": {
+    "title": "Mis casos de RR. HH.", "subtitle": "Preguntas que remitió, o que se enviaron a RR. HH., y su estado", "empty": "No hay casos",
+    "ticket": "Caso", "topic": "Tema", "status": "Estado", "expected": "Respuesta prevista", "opened": "Abierto", "by": "antes del {date}",
+    "statuses": { "open": "abierto", "in_progress": "en curso", "resolved": "resuelto", "dismissed": "descartado" }
+  },
+  "team": {
+    "title": "Mi equipo", "subtitle": "Estado de confirmaciones, pendientes vencidos y excepciones de sus subordinados directos",
+    "noReports": "Aún no tiene subordinados directos", "noReportsHelp": "RR. HH. define quién le reporta. Contacte a RR. HH. si falta alguien de su equipo.",
+    "reports": "Subordinados directos", "outstanding": "{n} pendientes", "allDone": "Todo al día",
+    "campaigns": "Campañas de confirmación", "noCampaigns": "Ninguna campaña activa incluye a su equipo.",
+    "ofAcknowledged": "{a} de {t} confirmadas", "overdueCount": "{n} vencidas",
+    "overdue": "Confirmaciones vencidas", "noOverdue": "Nada vencido. 🎉",
+    "exceptions": "Excepciones del equipo", "noExceptions": "Su equipo no tiene solicitudes de excepción.",
+    "remind": "Recordar", "remindAll": "Recordar pendientes", "reminded": "Recordatorio enviado", "remindedN": "Se enviaron {n} recordatorio(s).",
+    "employee": "Empleado", "policy": "Política", "status": "Estado", "expires": "Vence", "risk": "Riesgo", "requested": "Solicitada",
+    "guide": "Guía para gerentes", "guideHelp": "Orientación que RR. HH. ha marcado para gerentes de personas.", "noGuide": "RR. HH. aún no ha publicado orientación para gerentes.",
+    "forbidden": "La página Equipo está disponible para gerentes de personas."
+  }
+}

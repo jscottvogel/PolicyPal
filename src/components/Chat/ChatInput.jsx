@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
+import { useI18n } from '../../i18n';
 
 export function ChatInput({ onSend, disabled }) {
+    const { t } = useI18n();
     const [input, setInput] = useState('');
     const textareaRef = useRef(null);
 
@@ -32,22 +34,22 @@ export function ChatInput({ onSend, disabled }) {
             <textarea
                 ref={textareaRef}
                 id="chat-input"
-                aria-label="Ask a policy question"
+                aria-label={t('chat.inputLabel')}
                 className="chat-input"
                 rows="1"
                 value={input}
                 onKeyDown={handleKeyDown}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Ask me anything..."
+                placeholder={t('chat.placeholder')}
                 disabled={disabled}
             />
             <button
                 type="submit"
                 id="chat-send"
-                aria-label="Send message"
+                aria-label={t('chat.send')}
                 className="btn-icon"
                 disabled={disabled || !input.trim()}
-                title="Send message"
+                title={t('chat.send')}
             >
                 {disabled ? <span className="loader" style={{ width: '20px', height: '20px' }}></span> : '🚀'}
             </button>

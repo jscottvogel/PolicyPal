@@ -33,6 +33,8 @@ const schema = a.schema({
     sensitive: a.boolean(),
     category: a.string(),
     noticeRequired: a.boolean(),
+    rateLimited: a.boolean(),
+    language: a.string(),
   }),
 
   SyncResponse: a.customType({
@@ -46,6 +48,7 @@ const schema = a.schema({
       message: a.string(),
       forceRefresh: a.boolean(),
       asOf: a.string(),
+      lang: a.string(),
     })
     .returns(a.ref('ChatResponse'))
     .handler(a.handler.function(chatFunction))

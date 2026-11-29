@@ -8,6 +8,10 @@ import { groupsFromIdentity, tenantFromIdentity, isAdminGroups, isHrAdminGroups 
 import { classifySensitive, categoryDef, empatheticMessage } from '../common/hr/sensitive';
 import { loadHrSettings, CHAT_NOTICE_VERSION, DEFAULT_DISCLAIMER } from '../common/hr/hr';
 import { activeExceptionsFor, exceptionNote } from '../common/governance/exceptions';
+import { chatT, normLang, answerLanguageRule, type Lang } from '../common/i18n';
+import { checkChatRate, loadRateLimits, DEFAULT_RATE_LIMITS } from '../common/rate-limit';
+import { withUsageContext } from '../common/usage';
+import { log, requestIdOf } from '../common/log';
 
 /**
  * Chat pipeline (PLATFORM_CONTRACT §Chat):
@@ -21,7 +25,7 @@ export const CONFIDENCE_THRESHOLD = 0.6;
 const FALLBACK_NO_CONTEXT = "I couldn't find a policy clause that applies to your question. I've forwarded it to HR, who will follow up with you.";
 const FALLBACK_LOW_CONFIDENCE = "I'm not confident enough in the policy text to answer this reliably, so I've escalated your question to HR. They will follow up with you.";
 
-const SYSTEM_PROMPT = (context: string, asOf: string, userJurisdiction?: string | null) => `You are PolicyPal, a helpful assistant for company policies.
+const SYSTEM_PROMPT = (context: string, asOf: string, userJurisdiction?: string | null, lang?: Lang | null) => `You are PolicyPal, a helpful assistant for company policies.
 Answer the user's question using ONLY the provided policy clauses (in force on ${asOf}).
 The user's work location (jurisdiction) is: ${userJurisdiction || 'unknown'}.
 
@@ -36,7 +40,7 @@ CITATION RULES:
 - If the answer isn't in the clauses, say "I couldn't find that information in the policies" and suggest checking with HR.
 - If multiple clauses support a point, use [1][2].
 - Clauses marked "(related via ...)" are linked exceptions/references; mention them when they change the answer.
-
+${answerLanguageRule(lang)}
 Example Response:
 Employees are entitled to 20 days of PTO per year [1]. This must be requested 2 weeks in advance [2].
 
@@ -123,25 +127,49 @@ async function noticeAccepted(tenantId: string, userId: string | null, groups: s
     }
 }
 
-export const handler: Schema['chat']['functionHandler'] = async (event) => {
+export const handler: Schema['chat']['functionHandler'] = async (event, context?: any) => {
+    const identity: any = (event as any).identity ?? {};
+    const userId: string | null = identity.sub ?? identity.username ?? null;
+    const tenantId = tenantFromIdentity(identity);
+    const requestId = requestIdOf(event, context);
+    const t0 = Date.now();
+    const res: any = await withUsageContext({ tenantId, userId, fn: 'chat', action: 'chat' }, () => runChat(event, identity, userId, tenantId));
+    // Ids and metrics only — never the question or answer text.
+    log.info('chat', { requestId, tenantId, action: 'chat', latencyMs: Date.now() - t0, escalated: !!res?.escalated,
+        sensitive: !!res?.sensitive, rateLimited: !!res?.rateLimited, citations: res?.citations?.length ?? 0, language: res?.language ?? null });
+    return res;
+};
+
+async function runChat(event: any, identity: any, userId: string | null, tenantId: string) {
     const { message, asOf: asOfArg } = event.arguments;
     const asOf = asOfArg && /^\d{4}-\d{2}-\d{2}$/.test(asOfArg) ? asOfArg : today();
+    // UI-selected language wins; otherwise the profile preference (resolved after the profile loads).
+    let lang: Lang = normLang(event.arguments?.lang) ?? 'en';
     if (!message) {
         return { answer: event.arguments.forceRefresh ? 'Nothing to refresh: policies are served live from the database.' : 'Please provide a message.', citations: [], asOf };
     }
 
-    const identity: any = (event as any).identity ?? {};
-    const userId: string | null = identity.sub ?? identity.username ?? null;
     const groups: string[] = groupsFromIdentity(identity);
     const email: string | null = identity.claims?.email ?? null;
-    const tenantId = tenantFromIdentity(identity);
     const showConfidence = isHrAdminGroups(groups);
     const disclaimer = DEFAULT_DISCLAIMER;
 
     try {
         // 0. Privacy notice must be accepted before anything is logged.
         if (!(await noticeAccepted(tenantId, userId, groups))) {
-            return { answer: 'Please review and accept the chat privacy notice before asking a question.', citations: [], asOf, escalated: false, noticeRequired: true };
+            return { answer: chatT(lang, 'noticeRequired'), citations: [], asOf, escalated: false, noticeRequired: true, language: lang };
+        }
+
+        // 0b. Per-user rate limit (cost control) — before any Bedrock call.
+        if (userId) {
+            const limits = await loadRateLimits(getSql(), tenantId).catch(() => DEFAULT_RATE_LIMITS);
+            const rate = await checkChatRate(getSql(), tenantId, userId, limits);
+            if (!rate.allowed) {
+                log.warn('chat.rateLimited', { tenantId, reason: rate.reason, windowCount: rate.windowCount, dailyCount: rate.dailyCount });
+                const minutes = Math.max(1, Math.ceil((rate.retryAfterSec ?? 60) / 60));
+                return { answer: chatT(lang, rate.reason === 'daily' ? 'rateDaily' : 'rateWindow', { minutes }), citations: [], asOf,
+                    escalated: false, rateLimited: true, language: lang };
+            }
         }
 
         // 1. Subject attributes for ABAC.
@@ -151,6 +179,8 @@ export const handler: Schema['chat']['functionHandler'] = async (event) => {
                 console.error('Profile load failed; using minimal profile', e);
             }
         }
+        if (!normLang(event.arguments?.lang)) lang = normLang(profile?.preferredLanguage) ?? 'en';
+
         const settings = await loadHrSettings(getSql(), tenantId).catch(() => null);
 
         // 1b. Sensitive-topic routing: a human handles it; fail toward escalation.
@@ -180,7 +210,7 @@ export const handler: Schema['chat']['functionHandler'] = async (event) => {
         let verification: Verification | null = null;
         if (clauses.length) {
             // 3. Generate with [n] citations (user's + each clause's jurisdiction in the prompt).
-            draft = await complete(SYSTEM_PROMPT(formatContext(clauses), asOf, profile?.jurisdiction ?? null), message, 1000, 0) || 'No response generated.';
+            draft = await complete(SYSTEM_PROMPT(formatContext(clauses), asOf, profile?.jurisdiction ?? null, lang), message, 1000, 0) || 'No response generated.';
             // 4. Verify against the same numbered clauses (indices = context order).
             verification = await verifyAnswer(draft, clauses);
         }
@@ -200,9 +230,9 @@ export const handler: Schema['chat']['functionHandler'] = async (event) => {
         const escalated = reason !== null && !sensitiveTicket;
         const confidence = verification?.confidence ?? 0;
         let answer = !escalated ? remapped
-            : reason === 'no_context' ? FALLBACK_NO_CONTEXT
-            : FALLBACK_LOW_CONFIDENCE;
-        if (sensitiveNote) answer = reason === null ? `${sensitiveNote}\n\n---\n\nWhat the policy says:\n\n${remapped}` : sensitiveNote;
+            : reason === 'no_context' ? chatT(lang, 'noContext')
+            : chatT(lang, 'lowConfidence');
+        if (sensitiveNote) answer = reason === null ? `${sensitiveNote}\n\n---\n\n${chatT(lang, 'whatPolicySays')}\n\n${remapped}` : sensitiveNote;
         // R3a: tell the asking user about their own approved exceptions on the cited policies (never other users').
         if (!escalated && userId && clauses.length) {
             try {
@@ -243,9 +273,10 @@ export const handler: Schema['chat']['functionHandler'] = async (event) => {
             category: cls.category,
             disclaimer,
             verification: JSON.stringify(showConfidence ? (verificationOut ?? null) : null),
+            language: lang,
         };
     } catch (error) {
         console.error('Error in Chat Function:', error);
-        return { answer: 'I encountered an error processing your request. Please try again later.', citations: [], asOf, escalated: false };
+        return { answer: chatT(lang, 'error'), citations: [], asOf, escalated: false, language: lang };
     }
-};
+}

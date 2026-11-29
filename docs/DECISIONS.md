@@ -112,3 +112,30 @@ Migration `015_r2_hr_essentials.sql` (additive, applied to the Neon DEV branch o
 **Central authz**
 - `api/permissions.ts` `ACTION_CLASS` classifies every registry action as public-read, self-service, reviewer, hr-admin or admin. The handler runs `precheck` before dispatch. Unclassified actions are forbidden. `settings.set` is hr-admin; non-HR keys still need admin inside the action.
 - Per-action checks stay in place (defence in depth). Tests assert the classification is complete and that employees are rejected with zero DB calls.
+
+## R3b: People & operations (managers, i18n, HR templates, observability) — migration 017
+
+**Managers**
+- A manager is a profile with role `Manager` (set by an HR admin or HRIS sync) or an HR admin. Reporting lines live in `employee_profile.manager_id`, which only HR admins can set (`HR_ONLY_FIELDS`). Settings → Managers lets HR set it by user id.
+- `team.*` actions always scope to `manager_id = caller` on the server. `team.remind` refuses users who aren't the caller's direct reports. HR admins see the page too, but only their own direct reports; the org-wide view stays in the HR campaign dashboard.
+- Manager reminders are deduplicated per user, campaign and day, and audited. Team exceptions show only the caller's direct reports.
+- Manager guidance is a separate `clause_audience_tag` table (audience `manager`), not a column on clause, so tags survive new versions of a clause. The guide shows only in-force published clauses (`clauses_as_of`).
+
+**i18n**
+- No dependency: `src/i18n` provides `t()`, `useI18n()` and JSON dictionaries (en, es). It falls back to English, then to the key. A parity test enforces that en and es have the same keys. The scope is employee-facing UI only; admin screens stay English.
+- Language is a self-service profile field (`preferredLanguage`), cached in localStorage. The Sidebar switch persists it.
+- Policy translations (`policy_version_translation`) start as AI or human drafts. Employees see only `approved` ones, always with the banner "Translation — the English version controls". Approval is refused if the English source changed since translation (source hash), and those translations show as stale. Approving the same text as the translator is allowed (HR owns the review); it is audited.
+- Chat answers in the user's language via a system-prompt rule. Citations still point to the original English clauses. Canned chat messages (escalation, rate-limit, error) are localised server-side.
+
+**HR templates**
+- The 10 HR templates are PolicyPal-original text (license `PolicyPal-original`, newly allowed by the check constraint), stored in `templates/hr/*.md` with frontmatter mapping to SCF HRS controls. `scripts/import-hr-templates.ts` upserts them by `source_key = policypal-hr:<key>` and rebuilds `template_control` (direct), so instantiating a template proposes those mappings. They were imported on DEV: 10 templates, 28 mappings.
+- The wording is NLRA-safe (a Section 7 savings clause), non-promissory, with at-will / not-a-contract statements and bracketed jurisdiction placeholders. Every template says it is not legal advice.
+
+**Observability and cost**
+- `common/log.ts` writes one JSON line per event (ts, level, msg, requestId, tenant, action, latencyMs, error fields).
+- `common/usage.ts` records Bedrock input and output tokens per call into `llm_usage` (best-effort; a failure never breaks the call). The cost estimate uses a static price table and is labelled an estimate. In Settings → Usage, the top-users list is pseudonymised.
+- Per-user chat rate limit: Postgres counter table `chat_rate_counter` with window and daily buckets (defaults 30 per 10 minutes and 300 per day; tenant settings; 0 = unlimited). It **fails open** if the DB check errors, so availability is preferred over the limit. Users who hit the limit get a friendly localised message (`rateLimited`), not an error.
+- CDK: CloudWatch alarms for the api and chat Lambdas (Errors > 0 over 5 minutes, Throttles > 0, p95 Duration > 80% of the timeout) go to an SNS topic. An email subscription is added only if `ALERT_EMAIL` is set at synth time. An AWS Budgets monthly COST budget (default $25, override with `BUDGET_USD`) notifies SNS at 80% actual and 100% forecast.
+
+**Fix**
+- `#compliance?control=<id>` (notification deep link) opens the ControlDrawer, and the param is cleared when the drawer closes.

@@ -111,3 +111,55 @@ chatLambda.addLayers(cedarLayer);
 chatLambda.addEnvironment('CEDAR_WASM_MODULE', '/opt/nodejs/node_modules/@cedar-policy/cedar-wasm/nodejs/cedar_wasm.js');
 // Fail closed: if the Cedar engine can't load, deny instead of falling back to the TS mirror.
 chatLambda.addEnvironment('CEDAR_STRICT', '1');
+
+// --- Observability & cost controls (R3b) ---
+// Alarms on api/chat: any errors or throttles in 5 min, and p95 duration above 80% of the timeout.
+// Notifications go to an SNS topic; an email subscription is added only when ALERT_EMAIL is set at synth time.
+import { Duration } from 'aws-cdk-lib';
+import { Alarm, ComparisonOperator, TreatMissingData } from 'aws-cdk-lib/aws-cloudwatch';
+import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
+import { Topic } from 'aws-cdk-lib/aws-sns';
+import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
+import { CfnBudget } from 'aws-cdk-lib/aws-budgets';
+
+const opsStack = apiLambda.stack;
+const alertTopic = new Topic(opsStack, 'PolicyPalAlerts', { displayName: 'PolicyPal alerts' });
+if (process.env.ALERT_EMAIL) alertTopic.addSubscription(new EmailSubscription(process.env.ALERT_EMAIL));
+const alarmAction = new SnsAction(alertTopic);
+const watched: Array<[string, LambdaFunction, number]> = [['Api', apiLambda, 120], ['Chat', chatLambda, 90]];
+for (const [name, fn, timeoutSec] of watched) {
+  const period = Duration.minutes(5);
+  const alarms = [
+    new Alarm(Stack.of(fn), `${name}Errors`, {
+      metric: fn.metricErrors({ period, statistic: 'Sum' }), threshold: 0, evaluationPeriods: 1,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD, treatMissingData: TreatMissingData.NOT_BREACHING,
+      alarmDescription: `${name} Lambda errors > 0 in 5 minutes`,
+    }),
+    new Alarm(Stack.of(fn), `${name}Throttles`, {
+      metric: fn.metricThrottles({ period, statistic: 'Sum' }), threshold: 0, evaluationPeriods: 1,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD, treatMissingData: TreatMissingData.NOT_BREACHING,
+      alarmDescription: `${name} Lambda throttles > 0 in 5 minutes`,
+    }),
+    new Alarm(Stack.of(fn), `${name}DurationP95`, {
+      metric: fn.metricDuration({ period, statistic: 'p95' }), threshold: timeoutSec * 1000 * 0.8, evaluationPeriods: 1,
+      comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD, treatMissingData: TreatMissingData.NOT_BREACHING,
+      alarmDescription: `${name} Lambda p95 duration > 80% of ${timeoutSec}s timeout`,
+    }),
+  ];
+  alarms.forEach((a) => a.addAlarmAction(alarmAction));
+}
+// Monthly cost budget ($25, override with BUDGET_USD) notifying the alert topic at 80% actual / 100% forecast.
+new CfnBudget(opsStack, 'PolicyPalMonthlyBudget', {
+  budget: { budgetType: 'COST', timeUnit: 'MONTHLY', budgetLimit: { amount: Number(process.env.BUDGET_USD ?? 25), unit: 'USD' } },
+  notificationsWithSubscribers: [
+    { notification: { notificationType: 'ACTUAL', comparisonOperator: 'GREATER_THAN', threshold: 80, thresholdType: 'PERCENTAGE' },
+      subscribers: [{ subscriptionType: 'SNS', address: alertTopic.topicArn }] },
+    { notification: { notificationType: 'FORECASTED', comparisonOperator: 'GREATER_THAN', threshold: 100, thresholdType: 'PERCENTAGE' },
+      subscribers: [{ subscriptionType: 'SNS', address: alertTopic.topicArn }] },
+  ],
+});
+// AWS Budgets must be allowed to publish to the topic.
+import { ServicePrincipal } from 'aws-cdk-lib/aws-iam';
+alertTopic.addToResourcePolicy(new PolicyStatement({
+  actions: ['sns:Publish'], principals: [new ServicePrincipal('budgets.amazonaws.com')], resources: [alertTopic.topicArn],
+}));

@@ -55,7 +55,7 @@ export async function openAck(sql: Sql, tenantId: string | null | undefined, cam
         FROM clause_version cv JOIN clause cl ON cl.id = cv.clause_id WHERE cv.policy_version_id = ${c.version_id} ORDER BY cv.ordinal`;
     const [d] = await sql`SELECT d.title, pv.version_label, pv.change_summary FROM policy_document d JOIN policy_version pv ON pv.id = ${c.version_id} WHERE d.id = ${c.document_id}`;
     const [a] = await sql`SELECT opened_at, read_to_end_at, acknowledged_at FROM policy_acknowledgement WHERE tenant_id = ${T(tenantId)} AND version_id = ${c.version_id} AND user_id = ${user.userId}`;
-    return { campaign: { id: c.id, title: c.title, dueDate: c.due_date }, title: d?.title, versionLabel: d?.version_label, changeSummary: d?.change_summary, clauses, ack: a };
+    return { campaign: { id: c.id, title: c.title, dueDate: c.due_date }, versionId: c.version_id, title: d?.title, versionLabel: d?.version_label, changeSummary: d?.change_summary, clauses, ack: a };
 }
 
 export async function markReadToEnd(sql: Sql, tenantId: string | null | undefined, campaignId: string, userId: string) {

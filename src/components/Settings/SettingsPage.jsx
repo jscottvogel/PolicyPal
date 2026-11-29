@@ -7,11 +7,14 @@ import { TIER_TONE } from '../Reviews/ReviewParts';
 const RulesView = lazy(() => import('../Rules/RulesView'));
 const EscalationsView = lazy(() => import('../Escalations/EscalationsView'));
 const ToneTab = lazy(() => import('./ToneTab'));
+const TranslationsTab = lazy(() => import('./PeopleOpsTabs').then((m) => ({ default: m.TranslationsTab })));
+const ManagerGuideTab = lazy(() => import('./PeopleOpsTabs').then((m) => ({ default: m.ManagerGuideTab })));
+const UsageTab = lazy(() => import('./PeopleOpsTabs').then((m) => ({ default: m.UsageTab })));
 const HrSettingsTab = lazy(() => import('../HR/HrPages').then((m) => ({ default: m.HrSettingsTab })));
 
 const ReviewSchedule = lazy(() => import('../Governance/PolicyGovernance').then((m) => ({ default: m.ReviewSchedule })));
 
-const TABS = [['areas', 'Compliance areas'], ['reviewers', 'Reviewers'], ['chains', 'Approval chains'], ['routing', 'Routing'], ['review-schedule', 'Review schedule'], ['tone', 'Tone & drafting'], ['hr', 'HR'], ['rules', 'Decision rules'], ['escalations', 'Escalations']];
+const TABS = [['areas', 'Compliance areas'], ['reviewers', 'Reviewers'], ['chains', 'Approval chains'], ['routing', 'Routing'], ['review-schedule', 'Review schedule'], ['tone', 'Tone & drafting'], ['hr', 'HR'], ['translations', 'Translations'], ['manager-guide', 'Managers'], ['usage', 'Usage'], ['rules', 'Decision rules'], ['escalations', 'Escalations']];
 const TIER_HELP = { low: 'No compliance areas touched', standard: 'One or more areas', high: 'Any high-risk area (e.g. Privacy, PCI, HIPAA)', critical: 'Many areas at once (see threshold)' };
 
 function useAction() {
@@ -180,6 +183,9 @@ export default function SettingsPage() {
       </div></div>
       {tab === 'rules' ? <Suspense fallback={<Loading />}><RulesView /></Suspense>
         : tab === 'hr' ? <Suspense fallback={<Loading />}><HrSettingsTab /></Suspense>
+        : tab === 'translations' ? <Suspense fallback={<Loading />}><TranslationsTab /></Suspense>
+        : tab === 'manager-guide' ? <Suspense fallback={<Loading />}><ManagerGuideTab /></Suspense>
+        : tab === 'usage' ? <Suspense fallback={<Loading />}><UsageTab /></Suspense>
         : tab === 'escalations' ? <Suspense fallback={<Loading />}><EscalationsView /></Suspense>
         : tab === 'review-schedule' ? <Suspense fallback={<Loading />}><ReviewSchedule /></Suspense>
           : (

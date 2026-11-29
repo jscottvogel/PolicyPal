@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 import { getCurrentUser, fetchAuthSession } from 'aws-amplify/auth';
 import { Hub } from 'aws-amplify/utils';
 import { callApi } from '../lib/api';
+import { setLang } from '../i18n';
 
 const AuthContext = createContext({
     user: null,
@@ -28,6 +29,18 @@ export const AuthProvider = ({ children }) => {
         }
     }, []);
 
+    // Own profile: manager flag (Team page) and preferred language (server preference wins at sign-in).
+    const [isManager, setIsManager] = useState(false);
+    const loadProfile = useCallback(async () => {
+        try {
+            const p = await callApi('profile.get');
+            setIsManager(String(p?.role || '').toLowerCase() === 'manager');
+            if (p?.preferredLanguage) setLang(p.preferredLanguage);
+        } catch {
+            setIsManager(false);
+        }
+    }, []);
+
     const checkUser = async () => {
         try {
             const currentUser = await getCurrentUser();
@@ -38,6 +51,7 @@ export const AuthProvider = ({ children }) => {
             setIsAdmin(groups.includes('Admins'));
             setIsHrAdmin(groups.includes('Admins') || groups.includes('HRAdmins'));
             refreshReviews();
+            loadProfile();
         } catch (e) {
             setUser(null);
             setIsAdmin(false);
@@ -66,7 +80,7 @@ export const AuthProvider = ({ children }) => {
     }, []);
 
     return (
-        <AuthContext.Provider value={{ user, isAdmin, isHrAdmin, loading, ...review, refreshReviews }}>
+        <AuthContext.Provider value={{ user, isAdmin, isHrAdmin, isManager, loading, ...review, refreshReviews }}>
             {children}
         </AuthContext.Provider>
     );

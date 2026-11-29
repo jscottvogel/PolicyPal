@@ -3,16 +3,14 @@ import { getClient, mutate } from '../../lib/api';
 import { ChatMessage } from './ChatMessage';
 import { ChatInput } from './ChatInput';
 import { PrivacyNotice, usePrivacyNotice } from '../HR/HrWidgets';
+import { useI18n } from '../../i18n';
 
-const SUGGESTIONS = [
-  'How many PTO days do I accrue per year?',
-  'What is the remote work policy for my state?',
-  'Who approves expense reports over $5,000?',
-];
+const SUGGESTIONS = ['chat.s0', 'chat.s1', 'chat.s2'];
 
 export function ChatInterface() {
+  const { t, lang } = useI18n();
   const [messages, setMessages] = useState([
-    { id: 'welcome', text: "Hello! I'm **PolicyPal**. Ask me anything about your company policies — every answer is grounded in clause-level citations.", isUser: false },
+    { id: 'welcome', welcome: true, isUser: false },
   ]);
   const [loading, setLoading] = useState(false);
   const [asOf, setAsOf] = useState('');
@@ -31,6 +29,7 @@ export function ChatInterface() {
     try {
       const args = { message: text };
       if (asOf) args.asOf = asOf;
+      if (lang !== 'en') args.lang = lang;
       const { data, errors } = await getClient().queries.chat(args);
       if (errors?.length) throw errors[0];
       if (data?.noticeRequired) privacy.require();
@@ -38,8 +37,8 @@ export function ChatInterface() {
         ...prev,
         {
           id: `b${Date.now()}`,
-          question: text,
-          text: data?.answer || "I couldn't generate a response.",
+          question: data?.rateLimited ? undefined : text,
+          text: data?.answer || (data?.rateLimited ? t('chat.rateLimited') : t('chat.noResponse')),
           isUser: false,
           citations: data?.citations || [],
           confidence: data?.confidence,
@@ -53,7 +52,7 @@ export function ChatInterface() {
       ]);
     } catch (err) {
       console.error(err);
-      setMessages((prev) => [...prev, { id: `e${Date.now()}`, text: 'Sorry, I encountered an error. Please try again.', isUser: false }]);
+      setMessages((prev) => [...prev, { id: `e${Date.now()}`, text: t('chat.error'), isUser: false }]);
     } finally {
       setLoading(false);
     }
@@ -66,7 +65,7 @@ export function ChatInterface() {
       setHr((s) => ({ ...s, [m.id]: res?.id || 'opened' }));
     } catch (e) {
       setHr((s) => ({ ...s, [m.id]: undefined }));
-      alert(`Could not contact HR: ${e.message}`);
+      alert(t('chat.hrError', { message: e.message }));
     }
   };
 
@@ -74,15 +73,15 @@ export function ChatInterface() {
     <div className="chat-interface">
       <header className="page-header chat-header">
         <div>
-          <h1 className="page-title">Ask PolicyPal</h1>
-          <p className="page-subtitle">Clause-grounded answers with version-aware citations</p>
+          <h1 className="page-title">{t('chat.title')}</h1>
+          <p className="page-subtitle">{t('chat.subtitle')}</p>
         </div>
         <label className="field inline" htmlFor="chat-asof">
-          <span>As of</span>
+          <span>{t('chat.asOf')}</span>
           <input id="chat-asof" type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} />
           {asOf && (
             <button type="button" id="chat-asof-clear" className="btn btn-ghost btn-sm" onClick={() => setAsOf('')}>
-              Today
+              {t('chat.today')}
             </button>
           )}
         </label>
@@ -93,7 +92,7 @@ export function ChatInterface() {
           <ChatMessage
             key={m.id}
             msgId={m.id}
-            message={m.text}
+            message={m.welcome ? t('chat.welcome') : m.text}
             isUser={m.isUser}
             citations={m.citations}
             confidence={m.confidence}
@@ -107,9 +106,9 @@ export function ChatInterface() {
         ))}
         {messages.length === 1 && (
           <div className="suggestions">
-            {SUGGESTIONS.map((s, i) => (
-              <button key={s} id={`suggestion-${i}`} type="button" className="suggestion glass" onClick={() => handleSend(s)} disabled={loading}>
-                {s}
+            {SUGGESTIONS.map((k, i) => (
+              <button key={k} id={`suggestion-${i}`} type="button" className="suggestion glass" onClick={() => handleSend(t(k))} disabled={loading}>
+                {t(k)}
               </button>
             ))}
           </div>
@@ -117,7 +116,7 @@ export function ChatInterface() {
         {loading && (
           <div className="chat-message bot">
             <div className="avatar" aria-hidden="true">✦</div>
-            <div className="message-content typing"><span /><span /><span /> Thinking…</div>
+            <div className="message-content typing"><span /><span /><span /> {t('chat.thinking')}</div>
           </div>
         )}
         <div ref={endRef} />
@@ -125,8 +124,8 @@ export function ChatInterface() {
 
       <ChatInput onSend={handleSend} disabled={loading} />
       <div className="chat-footer-links">
-        <button type="button" id="chat-privacy-link" className="link-btn" onClick={privacy.show}>🔒 Privacy & logging</button>
-        {privacy.status && <span className="muted">Chats kept {privacy.status.retentionDays} days</span>}
+        <button type="button" id="chat-privacy-link" className="link-btn" onClick={privacy.show}>{t('chat.privacyLink')}</button>
+        {privacy.status && <span className="muted">{t('chat.keptDays', { days: privacy.status.retentionDays })}</span>}
       </div>
       <PrivacyNotice open={privacy.open} status={privacy.status} onAccept={privacy.accept} onClose={privacy.close} accepting={privacy.accepting} />
     </div>

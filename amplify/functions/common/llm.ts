@@ -3,12 +3,14 @@
  * Default model is a cheap Haiku inference profile (overridable via MODEL_ID).
  */
 import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime';
+import { recordUsage, tokensFrom } from './usage';
 
 const bedrock = new BedrockRuntimeClient({ region: process.env.AWS_REGION });
 export const DEFAULT_MODEL = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
 export const modelId = () => process.env.MODEL_ID || DEFAULT_MODEL;
 
 export async function complete(system: string, user: string, maxTokens = 1000, temperature = 0): Promise<string> {
+    const t0 = Date.now();
     const res = await bedrock.send(new InvokeModelCommand({
         modelId: modelId(),
         contentType: 'application/json',
@@ -22,6 +24,8 @@ export async function complete(system: string, user: string, maxTokens = 1000, t
         }),
     }));
     const body = JSON.parse(new TextDecoder().decode(res.body));
+    // R3b: per-call token usage for cost reporting (best-effort, never throws).
+    await recordUsage({ modelId: modelId(), ...tokensFrom(body), latencyMs: Date.now() - t0 }).catch(() => undefined);
     return body.content?.[0]?.text ?? '';
 }
 

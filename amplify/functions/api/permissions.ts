@@ -34,6 +34,9 @@ export const ACTION_CLASS: Record<string, ActionClass> = {
         'escalations.list', 'escalations.mine', 'escalations.get', 'escalations.create',
         'exceptions.request', 'exceptions.mine', 'exceptions.cancel',
         'implementation.mine', 'reviews.me', 'reviews.myQueue', 'policies.reviewStatus',
+        'translations.forVersion', 'translations.available',
+        // Manager views: role 'Manager' (or HR admin) checked inside; data limited to the caller's direct reports.
+        'team.overview', 'team.remind', 'team.guide',
     ]),
     ...group('reviewer', [
         'reviews.decide', 'reviews.getRequest', 'reviews.comment', 'reviews.history', 'settings.getPolicyRouting',
@@ -46,6 +49,8 @@ export const ACTION_CLASS: Record<string, ActionClass> = {
         'profile.adminUpdate', 'escalations.update', 'escalations.auditLog',
         'acks.listCampaigns', 'acks.createCampaign', 'acks.closeCampaign', 'acks.campaignStatus', 'acks.exportCsv', 'acks.sendReminders',
         'hr.saveSettings', 'settings.getQaRetention',
+        'team.setClauseAudience', 'team.clauseAudiences',
+        'translations.get', 'translations.generate', 'translations.save', 'translations.approve',
         // HR keys need HR admin, all other keys need admin (enforced inside the action).
         'settings.set',
     ]),
@@ -66,6 +71,7 @@ export const ACTION_CLASS: Record<string, ActionClass> = {
         'settings.get', 'settings.upsertArea', 'settings.deleteArea', 'settings.addReviewer', 'settings.removeReviewer',
         'settings.upsertChain', 'settings.setSensitivity', 'settings.setOwner', 'settings.analyze',
         'templates.instantiate',
+        'usage.summary', 'usage.setLimits',
     ]),
 };
 

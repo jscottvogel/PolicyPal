@@ -1,6 +1,7 @@
 import { Children, cloneElement, isValidElement } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { useI18n } from '../../i18n';
 
 /** Replace [n] markers inside string children with citation links. */
 export function linkifyMarkers(children, msgId, onJump) {
@@ -35,18 +36,19 @@ export function linkifyMarkers(children, msgId, onJump) {
 }
 
 export function CitationCard({ c, n, msgId, highlighted }) {
+  const { t } = useI18n();
   return (
     <li id={`cite-${msgId}-${n}`} className={`citation-card ${highlighted ? 'highlight' : ''}`}>
       <div className="citation-top">
         <span className="citation-n">{n}</span>
-        <span className="citation-title">{c.docTitle || c.path?.split('/').pop() || 'Source'}</span>
-        {c.viaEdge && <span className="chip chip-violet">via {c.viaEdge}</span>}
+        <span className="citation-title">{c.docTitle || c.path?.split('/').pop() || t('msg.source')}</span>
+        {c.viaEdge && <span className="chip chip-violet">{t('msg.via', { edge: c.viaEdge })}</span>}
       </div>
       <div className="citation-meta">
         {(c.num || c.eid) && <span className="mono">{[c.num, c.eid].filter(Boolean).join(' · ')}</span>}
         {c.heading && <span>{c.heading}</span>}
         {c.versionLabel && <span className="chip chip-slate">v{c.versionLabel}</span>}
-        {c.effectiveFrom && <span className="muted">effective {String(c.effectiveFrom).slice(0, 10)}</span>}
+        {c.effectiveFrom && <span className="muted">{t('msg.effective', { date: String(c.effectiveFrom).slice(0, 10) })}</span>}
       </div>
       {c.text && <p className="citation-text">{c.text.length > 320 ? c.text.slice(0, 320) + '…' : c.text}</p>}
     </li>
@@ -54,18 +56,20 @@ export function CitationCard({ c, n, msgId, highlighted }) {
 }
 
 export function ConfidenceBadge({ value }) {
+  const { t } = useI18n();
   if (value == null || Number.isNaN(Number(value))) return null;
   const v = Number(value);
   const tone = v >= 0.75 ? 'green' : v >= 0.6 ? 'amber' : 'red';
   return (
-    <span className={`confidence chip chip-${tone}`} title="Answer confidence" data-testid="confidence">
+    <span className={`confidence chip chip-${tone}`} title={t('msg.confidenceTitle')} data-testid="confidence">
       <span className="meter"><span style={{ width: `${Math.round(v * 100)}%` }} /></span>
-      {Math.round(v * 100)}% confidence
+      {t('msg.confidence', { pct: Math.round(v * 100) })}
     </span>
   );
 }
 
 export function ChatMessage({ message, isUser, citations = [], confidence, escalated, ticketId, msgId = 'm', onTalkToHR, hrState, asOf, disclaimer }) {
+  const { t } = useI18n();
   const jump = (n) => {
     const el = document.getElementById(`cite-${msgId}-${n}`);
     el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
@@ -84,7 +88,7 @@ export function ChatMessage({ message, isUser, citations = [], confidence, escal
       <div className="message-content">
         {escalated && (
           <div className="banner banner-amber" role="note">
-            ⚠ This question was escalated to HR{ticketId ? <> — ticket <span className="mono">{String(ticketId).slice(0, 8)}</span></> : ''}.
+            {t('msg.escalated')}{ticketId ? <> — {t('msg.ticket')} <span className="mono">{String(ticketId).slice(0, 8)}</span></> : ''}.
           </div>
         )}
         <div className="markdown">
@@ -93,17 +97,17 @@ export function ChatMessage({ message, isUser, citations = [], confidence, escal
         {!isUser && (confidence != null || asOf || onTalkToHR) && (
           <div className="message-footer">
             <ConfidenceBadge value={confidence} />
-            {asOf && <span className="chip chip-slate">as of {asOf}</span>}
+            {asOf && <span className="chip chip-slate">{t('msg.asOf', { date: asOf })}</span>}
             {onTalkToHR && (
               <button type="button" id={`talk-hr-${msgId}`} className="btn btn-ghost btn-sm" onClick={onTalkToHR} disabled={!!hrState}>
-                {hrState === 'sending' ? 'Contacting HR…' : hrState ? `HR ticket ${String(hrState).slice(0, 8)} opened` : '🙋 Talk to HR'}
+                {hrState === 'sending' ? t('msg.contactingHr') : hrState ? t('msg.hrOpened', { id: String(hrState).slice(0, 8) }) : t('msg.talkToHr')}
               </button>
             )}
           </div>
         )}
         {citations?.length > 0 && (
-          <section className="citations" aria-label="Sources">
-            <h4>Sources</h4>
+          <section className="citations" aria-label={t('msg.sources')}>
+            <h4>{t('msg.sources')}</h4>
             <ol>
               {citations.map((c, i) => (
                 <CitationCard key={i} c={c} n={i + 1} msgId={msgId} />

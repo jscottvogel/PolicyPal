@@ -3,6 +3,7 @@ import { callApi, mutate } from '../../lib/api';
 import { downloadText } from '../../lib/pmToMarkdown';
 import { useApi, PageHeader, AsyncView, Chip, Loading, ErrorBox, Empty } from '../ui';
 import ControlDrawer from './ControlDrawer';
+import { useHashParam, clearHashParam } from '../../lib/hashParams';
 
 const PAGE = 100;
 
@@ -187,6 +188,8 @@ export function ComplianceView() {
   useEffect(() => { if (!fw && fws.data?.length) setFw(fws.data[0].key); }, [fws.data, fw]);
   const cov = useApi('governance.coverage', { frameworkKey: fw }, { skip: !fw });
   const [exporting, setExporting] = useState(false);
+  // Deep link from notifications: #compliance?control=<id> opens the drawer regardless of framework/page.
+  const deepControl = useHashParam('control');
 
   const exportOscal = async () => {
     setExporting(true);
@@ -246,6 +249,7 @@ export function ComplianceView() {
           <MapPanel frameworkKey={fw} />
         </>
       )}
+      {deepControl && <ControlDrawer controlId={deepControl} onClose={() => clearHashParam('control')} />}
     </section>
   );
 }
