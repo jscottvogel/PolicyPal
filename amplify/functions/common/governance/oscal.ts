@@ -150,6 +150,9 @@ export interface MappingRow {
     approvedAt?: string | Date | null;
     /** Attribution of the open-source template the policy was instantiated from, if any. */
     templateAttribution?: string | null;
+    /** R3a: set only when the control is 'tested' with a passing, non-overdue latest test. */
+    testedAt?: string | Date | null;
+    testNextDue?: string | Date | null;
 }
 
 export const PP_NS = 'https://policypal.example/ns/oscal';
@@ -198,8 +201,15 @@ export function buildComponentDefinition(
                 'control-id': controlId,
                 description: ms.map((m) => `Policy states [${ostr(m.documentTitle)} §${ostr(m.eid)}]: ${ostr(m.clauseText, '(no text)')}`).join('\n\n'),
                 props: [
-                    { name: 'implementation-status', ns: PP_NS, value: 'planned' },
+                    // Policy documentation alone stays 'planned'; 'implemented' only when the control passed an independent test (R3a).
+                    { name: 'implementation-status', ns: PP_NS, value: ms.some((m) => m.testedAt) ? 'implemented' : 'planned' },
                     { name: 'evidence-type', ns: PP_NS, value: 'policy-documented' },
+                    ...(() => {
+                        const t = ms.find((m) => m.testedAt);
+                        const d = (v: any) => ostr(v instanceof Date ? v.toISOString() : v);
+                        return t ? [{ name: 'control-tested-at', ns: PP_NS, value: d(t.testedAt) },
+                            ...(t.testNextDue ? [{ name: 'control-test-next-due', ns: PP_NS, value: d(t.testNextDue) }] : [])] : [];
+                    })(),
                     { name: 'control-ref', ns: PP_NS, value: ostr(ms[0].controlRef) },
                     ...ms.flatMap((m) => [
                         { name: 'policy-document', ns: PP_NS, value: ostr(m.documentTitle) },

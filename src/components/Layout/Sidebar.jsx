@@ -11,6 +11,7 @@ export const NAV = [
   { id: 'policies', label: 'Policies', icon: '📚', who: 'all', section: 'Workspace' },
   { id: 'acknowledgements', label: 'My Acknowledgements', icon: '✍', who: 'all', section: 'Workspace' },
   { id: 'tickets', label: 'My Tickets', icon: '🎫', who: 'all', section: 'Workspace' },
+  { id: 'exceptions', label: 'Exceptions', icon: '🛂', who: 'all', section: 'Workspace' },
   { id: 'my-reviews', label: 'My Reviews', icon: '📝', who: 'reviewer', section: 'Workspace', badge: true },
   { id: 'reviews', label: 'Reviews', icon: '🗂', who: 'admin', section: 'Governance' },
   { id: 'ack-admin', label: 'Acknowledgements', icon: '📋', who: 'hr', section: 'Governance' },

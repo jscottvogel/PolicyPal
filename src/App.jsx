@@ -16,9 +16,10 @@ const ProfileView = lazy(() => import('./components/Profile/ProfileView'));
 const MyAcknowledgements = lazy(() => import('./components/HR/HrPages').then((m) => ({ default: m.MyAcknowledgements })));
 const MyTickets = lazy(() => import('./components/HR/HrPages').then((m) => ({ default: m.MyTickets })));
 const AcknowledgementsAdmin = lazy(() => import('./components/HR/HrPages').then((m) => ({ default: m.AcknowledgementsAdmin })));
+const ExceptionsPage = lazy(() => import('./components/Governance/PolicyGovernance'));
 
 const VIEWS = { dashboard: DashboardPage, policies: PoliciesPage, 'my-reviews': MyReviews, reviews: ReviewsAdmin, compliance: ComplianceView, settings: SettingsPage, profile: ProfileView,
-  acknowledgements: MyAcknowledgements, tickets: MyTickets, 'ack-admin': AcknowledgementsAdmin };
+  acknowledgements: MyAcknowledgements, tickets: MyTickets, 'ack-admin': AcknowledgementsAdmin, exceptions: ExceptionsPage };
 const resolve = (h) => { const k = h.split('?')[0]; return k === 'chat' || k in VIEWS ? k : ALIASES[k] || null; };
 
 function useTheme() {

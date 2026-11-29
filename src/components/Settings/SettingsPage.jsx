@@ -9,7 +9,9 @@ const EscalationsView = lazy(() => import('../Escalations/EscalationsView'));
 const ToneTab = lazy(() => import('./ToneTab'));
 const HrSettingsTab = lazy(() => import('../HR/HrPages').then((m) => ({ default: m.HrSettingsTab })));
 
-const TABS = [['areas', 'Compliance areas'], ['reviewers', 'Reviewers'], ['chains', 'Approval chains'], ['routing', 'Routing'], ['tone', 'Tone & drafting'], ['hr', 'HR'], ['rules', 'Decision rules'], ['escalations', 'Escalations']];
+const ReviewSchedule = lazy(() => import('../Governance/PolicyGovernance').then((m) => ({ default: m.ReviewSchedule })));
+
+const TABS = [['areas', 'Compliance areas'], ['reviewers', 'Reviewers'], ['chains', 'Approval chains'], ['routing', 'Routing'], ['review-schedule', 'Review schedule'], ['tone', 'Tone & drafting'], ['hr', 'HR'], ['rules', 'Decision rules'], ['escalations', 'Escalations']];
 const TIER_HELP = { low: 'No compliance areas touched', standard: 'One or more areas', high: 'Any high-risk area (e.g. Privacy, PCI, HIPAA)', critical: 'Many areas at once (see threshold)' };
 
 function useAction() {
@@ -179,6 +181,7 @@ export default function SettingsPage() {
       {tab === 'rules' ? <Suspense fallback={<Loading />}><RulesView /></Suspense>
         : tab === 'hr' ? <Suspense fallback={<Loading />}><HrSettingsTab /></Suspense>
         : tab === 'escalations' ? <Suspense fallback={<Loading />}><EscalationsView /></Suspense>
+        : tab === 'review-schedule' ? <Suspense fallback={<Loading />}><ReviewSchedule /></Suspense>
           : (
             <AsyncView state={s} emptyTitle="Settings unavailable">
               {(data) => (tab === 'areas' ? <AreasTab data={data} reload={s.reload} />

@@ -7,6 +7,7 @@ import { createTicket, ensureProfile, type EscalationReason } from '../common/es
 import { groupsFromIdentity, tenantFromIdentity, isAdminGroups, isHrAdminGroups } from '../api/types';
 import { classifySensitive, categoryDef, empatheticMessage } from '../common/hr/sensitive';
 import { loadHrSettings, CHAT_NOTICE_VERSION, DEFAULT_DISCLAIMER } from '../common/hr/hr';
+import { activeExceptionsFor, exceptionNote } from '../common/governance/exceptions';
 
 /**
  * Chat pipeline (PLATFORM_CONTRACT §Chat):
@@ -202,6 +203,17 @@ export const handler: Schema['chat']['functionHandler'] = async (event) => {
             : reason === 'no_context' ? FALLBACK_NO_CONTEXT
             : FALLBACK_LOW_CONFIDENCE;
         if (sensitiveNote) answer = reason === null ? `${sensitiveNote}\n\n---\n\nWhat the policy says:\n\n${remapped}` : sensitiveNote;
+        // R3a: tell the asking user about their own approved exceptions on the cited policies (never other users').
+        if (!escalated && userId && clauses.length) {
+            try {
+                const ex = await activeExceptionsFor(getSql(), tenantId, { userId, department: profile?.department ?? null },
+                    [...new Set(clauses.map((c) => c.documentId))], asOf);
+                const note = exceptionNote(ex as any[]);
+                if (note) answer = `${answer}\n\n${note}`;
+            } catch (e) {
+                console.error('exception note failed', e);
+            }
+        }
 
         // 6. Audit (stores the draft for escalated answers so HR sees what the model would have said).
         const qaId = await writeAudit({

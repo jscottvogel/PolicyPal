@@ -20,7 +20,10 @@
  *   risk       R = max(0, 100 - 10*openContradictions - 4*openOverlaps - 5*openEscalations) (weight 0.20)
  *   overall = Σ wᵢ·componentᵢ / Σ wᵢ over components that are defined (no published policies -> F
  *   undefined; no questions in 30d -> Q undefined), rounded to 0.1.
+ *   R3a: overdueReview comes from the policy_review_due view (per-policy cadence; only reviews of versions that were
+ *   actually PUBLISHED reset the clock — approving a draft no longer does). `implementation` is a separate metric.
  */
+import { implementationRollup } from './implementation';
 type Sql = { query: (text: string, params?: any[]) => any; transaction?: (qs: any[], opts?: any) => Promise<any[]> };
 const rowsOf = (r: any): any[] => (Array.isArray(r) ? r : r?.rows ?? []);
 
@@ -131,9 +134,8 @@ SELECT (SELECT count(*)::int FROM d) AS documents,
        (SELECT count(*)::int FROM pub) AS published,
        (SELECT count(*)::int FROM policy_version pv JOIN d ON d.id = pv.document_id WHERE pv.status = 'draft') AS drafts,
        (SELECT count(*)::int FROM policy_version pv JOIN d ON d.id = pv.document_id WHERE pv.status IN ('review', 'approved')) AS "inReview",
-       (SELECT count(*)::int FROM pub LEFT JOIN rev ON rev.document_id = pub.document_id
-         WHERE GREATEST(pub.effective_from::timestamptz, pub.approved_at, rev.at) IS NULL
-            OR GREATEST(pub.effective_from::timestamptz, pub.approved_at, rev.at) < now() - make_interval(days => COALESCE($2::int, 365))) AS "overdueReview",
+        (SELECT count(*)::int FROM policy_review_due r JOIN d ON d.id = r.document_id
+          WHERE COALESCE(r.next_review_due, current_date - COALESCE($2::int, 365)) < current_date) AS "overdueReview",
        GREATEST((SELECT at FROM pubev), (SELECT max(effective_from)::timestamptz FROM pub)) AS "lastPublished",
        (SELECT count(DISTINCT cl.id)::int FROM clause cl JOIN d ON d.id = cl.document_id) AS "totalClauses",
        (SELECT count(DISTINCT ccm.clause_id)::int FROM clause_control_map ccm JOIN clause cl ON cl.id = ccm.clause_id
@@ -188,6 +190,8 @@ export interface Scorecard {
     topGaps: { ref: string; title: string; family: string; leverage: number; frameworks: string[] }[];
     mappings: { clausesMapped: number; totalClauses: number; proposed?: number };
     indicativeLabel?: string;
+    /** R3a: control implementation/testing rollup. Reported separately; never mixed into policy coverage or overallScore. */
+    implementation?: ReturnType<typeof implementationRollup> | null;
     warnings: { code: string; message: string }[];
 }
 
@@ -258,6 +262,7 @@ export async function computeScorecard(sql: Sql, opts: { department?: string | n
     // Risk always counts open escalations even when details are hidden from the caller.
     const scoreBreakdown = computeScore({ frameworks, policies, answerQuality, conflicts, escalations: { open: num(E.open) } });
     const warnings = await scorecardWarnings(sql, opts.tenantId || 'default');
+    const implementation = await implementationMetric(sql, opts.tenantId || 'default');
     return {
         scope, department: dept, generatedAt: new Date().toISOString(),
         overallScore: scoreBreakdown.overall, scoreBreakdown,
@@ -266,6 +271,7 @@ export async function computeScorecard(sql: Sql, opts: { department?: string | n
         topGaps: gaps.map((g) => ({ ref: g.ref, title: g.title, family: g.family, leverage: num(g.leverage), frameworks: g.frameworks ?? [] })),
         mappings: { clausesMapped: num(P.clausesMapped), totalClauses: num(P.totalClauses), proposed: num(P.mappingsProposed) },
         indicativeLabel: INDICATIVE_LABEL,
+        implementation,
         warnings,
     };
 }
@@ -322,7 +328,23 @@ export function scorecardToCsv(sc: Scorecard): string {
     sec('conflicts', sc.conflicts);
     sec('escalations', sc.escalations);
     sec('answerQuality', sc.answerQuality);
+    sec('implementation', sc.implementation ?? null);
     out.push('', line('gap_rank', 'scf_ref', 'title', 'family', 'crosswalk_leverage', 'frameworks'));
     sc.topGaps.forEach((g, i) => out.push(line(i + 1, g.ref, g.title, g.family, g.leverage, g.frameworks)));
     return out.join('\n') + '\n';
+}
+
+/** R3a implementation metric (tenant-scoped). Never throws: null when 016 isn't applied or the driver is a test mock. */
+async function implementationMetric(sql: Sql, tenantId: string) {
+    try {
+        const rows = rowsOf(await sql.query(`
+            SELECT ci.status,
+                   (ci.status = 'tested' AND lt.result = 'pass' AND (lt.next_due IS NULL OR lt.next_due >= current_date)) AS effective
+            FROM control_implementation ci
+            LEFT JOIN LATERAL (SELECT t.result, t.next_due FROM control_test t WHERE t.control_id = ci.control_id AND t.tenant_id = ci.tenant_id
+                               ORDER BY t.tested_at DESC LIMIT 1) lt ON true
+            WHERE ci.tenant_id = $1`, [tenantId]));
+        if (!Array.isArray(rows)) return null;
+        return implementationRollup(rows.map((r: any) => ({ status: String(r.status), effective: !!r.effective })));
+    } catch { return null; }
 }

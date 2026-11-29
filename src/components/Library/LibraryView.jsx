@@ -5,6 +5,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useApi, PageHeader, AsyncView, Chip, Drawer, Loading, ErrorBox, Empty, fmtDate, today } from '../ui';
 import { ImpactPanel } from './ImpactPanel';
 import { ImportMarkdownModal } from './ImportMarkdownModal';
+import { RequestExceptionModal, PolicyHistory, ReviewPanel, DocExceptions } from '../Governance/PolicyGovernance';
 
 const UploadInterface = lazy(() => import('../Upload/UploadInterface').then((m) => ({ default: m.UploadInterface })));
 
@@ -101,6 +102,10 @@ export function DocumentView({ doc, onBack, simple = false, backLabel = '← Lib
   const [exporting, setExporting] = useState(false);
   const clausesState = asOf ? asOfState : { ...tree, data: tree.data?.clauses ?? (tree.data ? [] : null) };
   const allClauses = clausesState.data || [];
+  const { isAdmin } = useAuth();
+  const [section, setSection] = useState('content');
+  const [excOpen, setExcOpen] = useState(false);
+  const SECTIONS = [['content', 'Content'], ['history', 'History'], isAdmin && ['review', 'Review'], isAdmin && ['exceptions', 'Exceptions']].filter(Boolean);
 
   const exportAkn = async () => {
     setExporting(true);
@@ -120,7 +125,17 @@ export function DocumentView({ doc, onBack, simple = false, backLabel = '← Lib
       <PageHeader title={doc.title} subtitle={[doc.department, (doc.jurisdictions || []).join(', ')].filter(Boolean).join(' · ') || 'Policy document'}>
         <button type="button" id="doc-back" className="btn btn-ghost" onClick={onBack}>{backLabel}</button>
         {!simple && <button type="button" id="doc-export-akn" className="btn btn-secondary" onClick={exportAkn} disabled={!effectiveVersion || exporting}>{exporting ? 'Exporting…' : '⇩ Export Akoma Ntoso'}</button>}
+        <button type="button" id="doc-request-exception" className="btn btn-secondary" onClick={() => setExcOpen(true)}>🛂 Request exception</button>
       </PageHeader>
+      <RequestExceptionModal open={excOpen} doc={doc} clauses={allClauses} onClose={() => setExcOpen(false)} />
+      {!isAdmin && <ReviewPanel doc={doc} quiet />}
+      <div className="toolbar"><div className="segmented" role="tablist">
+        {SECTIONS.map(([k, l]) => <button key={k} type="button" role="tab" id={`doc-section-${k}`} aria-selected={section === k} className={section === k ? 'active' : ''} onClick={() => setSection(k)}>{l}</button>)}
+      </div></div>
+      {section === 'history' && <PolicyHistory doc={doc} />}
+      {section === 'review' && <ReviewPanel doc={doc} />}
+      {section === 'exceptions' && <DocExceptions doc={doc} />}
+      {section === 'content' && <>
 
       <div className="panel glass">
         <h2 className="panel-title">Version timeline</h2>
@@ -162,6 +177,7 @@ export function DocumentView({ doc, onBack, simple = false, backLabel = '← Lib
       ) : (
         <ImpactPanel versionId={effectiveVersion} clauseId={impactClause?.clauseId} clauseLabel={impactClause?.num || impactClause?.eid} onClearClause={() => setImpactClause(null)} />
       )}
+      </>}
       <ClauseDrawer clause={selected} onClose={() => setSelected(null)} onJump={(id) => setSelected(allClauses.find((c) => c.clauseId === id) || null)} />
     </section>
   );

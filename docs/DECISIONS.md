@@ -83,3 +83,32 @@ Migration `015_r2_hr_essentials.sql` (additive, applied to the Neon DEV branch o
 **Not done / follow-ups**
 - `scripts/e2e-platform.sh` was not run in this session: the command permission prompt timed out. vitest (374 tests), `tsc -p amplify` and `npm run build` pass.
 - Nothing committed, pushed or deployed. Production DB not migrated (run 015 against prod yourself).
+
+## R3a: Governance (evidence and testing, exceptions, review cadence, history, central authz) — migration 016
+
+**Evidence and testing**
+- `control_implementation` is one row per (tenant, control). Its status is not_started, designed, implemented, tested or not_applicable. Only a passing `control_test` can set `tested`. A fail or partial result demotes the control to `implemented`. Tests can only be recorded against implemented or tested controls. `not_applicable` needs a justification of at least 10 characters.
+- SoD: the tester can't be the implementation owner, matched by userId or email. Recording a test is admin-only. `next_due` defaults to tested_at + 365 days.
+- Evidence can be a link (http/https only) or a file. File uploads use a SigV4 presigned PUT (15-minute expiry) to `tenants/<tenant>/evidence/<control>/<id>-<safeName>`, followed by `confirmUpload` (HeadObject). Downloads use a presigned GET that expires after 5 minutes. Files are capped at 25 MB, and only a set list of content types is allowed. Only admins and the control owner can add evidence. Removal is a soft delete with a reason, and it is audited.
+- The nightly job warns the collector and the control owner 30 days before evidence expires (`evidence_expiring` notification, deduped).
+- The scorecard has a separate `implementation` metric: implemented %, and operating-effectively % (tested, last test passed, not overdue). It is never part of the policy coverage score or `overallScore`.
+- OSCAL export marks a control `implemented` only when it is tested with a current passing test, and includes tested-at / next-due props. Otherwise the existing behaviour is unchanged.
+
+**Policy exceptions**
+- Any employee can request an exception against a document or clause, scoped to themselves or their team, for at most 365 days. High and critical risk require compensating controls and approval from both the policy owner and an area reviewer. Low and medium need only the owner.
+- The requester can never approve their own request, and one person can't fill two roles. Admins fill a role only when nobody is configured for it. Any rejection rejects the whole request. Admins can revoke an exception with a reason.
+- An exception counts as expired once its date passes, even before the nightly sweep runs. The sweep marks it expired and warns the requester 14 days before expiry.
+- Chat answers to an affected user get a "you have an approved exception" note. This is best-effort and is never added to escalated answers.
+
+**Review cadence and owners**
+- `policy_document.review_cadence_days` falls back to the tenant setting. `backup_owner_id` was added. Next due = last review of a PUBLISHED version + cadence, computed by the `policy_review_due` view.
+- Fix for GRC review M7: scorecard freshness now uses each policy's own cadence, and reviews of drafts no longer count.
+- Reminders go to the owner and backup owner at 30, 7 and 0 days and when overdue (deduped per bucket). `attestReview` lets the owner, backup or an admin record a "reviewed, no changes" `version_event`.
+- `policies.reassignOwners` lets an admin reassign owners in bulk when someone leaves. Matching is case-insensitive on owner and backup. If the new owner would also be the backup, the backup is cleared. The action is audited.
+
+**History**
+- Every user can browse published history and see "what was in force on date X" (via `clauses_as_of`), with a redline against the current version. The text of retired or unpublished versions stays admin-only, following the existing canViewVersion rules.
+
+**Central authz**
+- `api/permissions.ts` `ACTION_CLASS` classifies every registry action as public-read, self-service, reviewer, hr-admin or admin. The handler runs `precheck` before dispatch. Unclassified actions are forbidden. `settings.set` is hr-admin; non-HR keys still need admin inside the action.
+- Per-action checks stay in place (defence in depth). Tests assert the classification is complete and that employees are rejected with zero DB calls.

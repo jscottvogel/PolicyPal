@@ -57,7 +57,7 @@ function Toolbar({ editor }) {
   );
 }
 
-function DiffView({ rows }) {
+export function DiffView({ rows }) {
   const changed = rows.filter((r) => r.change !== 'unchanged');
   if (!changed.length) return <Empty icon="=" title="No differences" />;
   return (

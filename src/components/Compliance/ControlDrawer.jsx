@@ -1,5 +1,9 @@
 import { useEffect, useState } from 'react';
 import { callApi } from '../../lib/api';
+import { useApi, Loading, ErrorBox } from '../ui';
+import { ImplementationTab, EvidenceTab, TestsTab } from './ControlGovernance';
+
+const TABS = [['policy', 'Policy'], ['implementation', 'Implementation'], ['evidence', 'Evidence'], ['tests', 'Tests']];
 
 const SOURCE_LABEL = {
   ecfr: 'eCFR (public domain)',
@@ -31,6 +35,9 @@ export default function ControlDrawer({ controlId, onClose }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [currentId, setCurrentId] = useState(controlId);
+  const [tab, setTab] = useState('policy');
+  const gov = useApi('implementation.get', { controlId: currentId }, { skip: !currentId || tab === 'policy' });
+  const GovTab = { implementation: ImplementationTab, evidence: EvidenceTab, tests: TestsTab }[tab];
 
   useEffect(() => setCurrentId(controlId), [controlId]);
 
@@ -70,7 +77,14 @@ export default function ControlDrawer({ controlId, onClose }) {
 
         {error && <div role="alert" style={{ color: '#f87171' }}>{error}</div>}
 
-        {c && (
+        <div className="segmented small" role="tablist">
+          {TABS.map(([k, l]) => <button key={k} type="button" role="tab" id={`control-tab-${k}`} aria-selected={tab === k} className={tab === k ? 'active' : ''} onClick={() => setTab(k)}>{l}</button>)}
+        </div>
+
+        {GovTab && (gov.error ? <ErrorBox error={gov.error} onRetry={gov.reload} /> : !gov.data ? <Loading />
+          : <GovTab key={gov.data.control?.id} controlId={gov.data.control?.id || currentId} data={gov.data} reload={gov.reload} />)}
+
+        {c && tab === 'policy' && (
           <>
             <div>
               <span style={S.badge(c.stub)}>{SOURCE_LABEL[c.source] || c.source}</span>

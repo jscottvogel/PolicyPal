@@ -232,6 +232,16 @@ export default function ScorecardView() {
                 <Stat label="Escalation rate" value={pct(d.answerQuality.escalationRate)} />
               </div>
             </Card>
+            {d.implementation && (
+              <Card title="Control implementation (separate from policy coverage)" icon="🛠" id="sc-implementation">
+                <div className="sc-stats">
+                  <Stat label="Tracked" value={d.implementation.tracked} />
+                  <Stat label="Implemented" value={`${d.implementation.implemented} (${d.implementation.implementedPercent ?? '—'}%)`} tone={toneFor(d.implementation.implementedPercent ?? 0)} />
+                  <Stat label="Operating effectively" value={`${d.implementation.operatingEffectively} (${d.implementation.effectivePercent ?? '—'}%)`} tone={toneFor(d.implementation.effectivePercent ?? 0)} />
+                  <Stat label="Not applicable" value={d.implementation.notApplicable} />
+                </div>
+              </Card>
+            )}
           </div>
 
           <section className="sc-card glass sc-gaps" id="sc-gaps">

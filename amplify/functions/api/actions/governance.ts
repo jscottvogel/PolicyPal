@@ -238,7 +238,7 @@ export const actions: Record<string, ActionHandler> = {
     },
 
     /** OSCAL component-definition of DOCUMENTED POLICY coverage: approved + in-force + unchanged mappings only. */
-    'governance.exportOscal': async (p) => {
+    'governance.exportOscal': async (p, ctx) => {
         const keys: string[] | null = p?.frameworkKey ? [p.frameworkKey] : null;
         const rows = await q(`
             WITH inforce AS (
@@ -247,13 +247,20 @@ export const actions: Record<string, ActionHandler> = {
                 ORDER BY cv.clause_id, cv.effective_from DESC NULLS LAST)
             SELECT f.key AS "frameworkKey", f.name AS "frameworkName", f.version AS "frameworkVersion", c.ref AS "controlRef",
                    cl.id AS "clauseId", coalesce(l.heading || ': ', '') || l.text AS "clauseText", cl.eid, d.title AS "documentTitle", m.rationale,
-                   m.approved_by AS "approvedBy", m.approved_at AS "approvedAt", t.attribution AS "templateAttribution"
+                   m.approved_by AS "approvedBy", m.approved_at AS "approvedAt", t.attribution AS "templateAttribution",
+                   lt.tested_at AS "testedAt", lt.next_due AS "testNextDue"
             FROM clause_control_map m JOIN control c ON c.id = m.control_id JOIN control_framework f ON f.id = c.framework_id
             JOIN clause cl ON cl.id = m.clause_id JOIN policy_document d ON d.id = cl.document_id
             JOIN inforce l ON l.clause_id = cl.id
             LEFT JOIN policy_template t ON t.id = d.template_id
+            LEFT JOIN control_implementation ci ON ci.control_id = c.id AND ci.tenant_id = $2 AND ci.status = 'tested'
+            LEFT JOIN LATERAL (SELECT ct.tested_at, ct.next_due, ct.result FROM control_test ct
+                               WHERE ct.control_id = ci.control_id AND ct.tenant_id = ci.tenant_id
+                               ORDER BY ct.tested_at DESC LIMIT 1) lt0 ON true
+            LEFT JOIN LATERAL (SELECT lt0.tested_at, lt0.next_due
+                               WHERE lt0.result = 'pass' AND (lt0.next_due IS NULL OR lt0.next_due >= current_date)) lt ON true
             WHERE ($1::text[] IS NULL OR f.key = ANY($1)) AND ${countingMapping('m')}
-            ORDER BY f.key, c.ref, d.title, cl.eid`, [keys]);
+            ORDER BY f.key, c.ref, d.title, cl.eid`, [keys, tenantOf(ctx)]);
         const json = buildComponentDefinition(rows as MappingRow[]);
         return { json, implementedRequirements: rows.length, basis: 'policy-documented' };
     },

@@ -19,9 +19,14 @@ import { actions as authoring } from './actions/authoring';
 import { actions as templates } from './actions/templates';
 import { actions as audit } from './actions/audit';
 import { actions as hr } from './actions/hr';
+import { actions as compliance } from './actions/compliance';
+import { actions as exceptions } from './actions/exceptions';
+import { actions as policies } from './actions/policies';
+import { precheck } from './permissions';
 
 export const registry: Record<string, ActionHandler> = {
     ...library, ...lifecycle, ...governance, ...escalations, ...rules, ...profile, ...controls, ...scorecard, ...reviews, ...settings, ...authoring, ...templates, ...audit, ...hr,
+    ...compliance, ...exceptions, ...policies,
 };
 
 const parse = (p: unknown): any => {
@@ -37,6 +42,7 @@ const handle = async (event: any) => {
     if (!fn) return JSON.stringify({ ok: false, error: 'Unknown action' });
     try {
         requireAuth(ctx);
+        precheck(action, ctx); // central role gate (api/permissions.ts); per-action checks still apply
         const data = await fn(parse(payload), ctx);
         return JSON.stringify({ ok: true, data });
     } catch (e: any) {
