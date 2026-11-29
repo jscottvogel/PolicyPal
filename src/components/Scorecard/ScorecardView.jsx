@@ -185,15 +185,17 @@ export default function ScorecardView() {
           <h2 className="sc-section">Framework coverage</h2>
           <div className="sc-tiles">
             {d.frameworks.map((f) => (
-              <div key={f.key} className={`sc-tile glass tone-${toneFor(f.percent * 1.5)}`} id={`sc-fw-${f.key}`}>
+              <div key={f.key} className={`sc-tile glass tone-${f.percent == null ? 'warn' : toneFor(f.percent * 1.5)}`} id={`sc-fw-${f.key}`}>
                 <div className="sc-tile-head">
                   <span className="sc-tile-key">{f.key}</span>
                   <Trend v={f.trend} />
                 </div>
-                <div className="sc-tile-pct">{f.percent.toFixed(1)}<small>%</small></div>
-                <div className="sc-bar wide"><i style={{ width: `${Math.min(100, f.percent)}%` }} /></div>
+                {f.percent == null
+                  ? <div className="sc-tile-pct" title="Partial catalog: no percentage">{f.covered}<small>/{f.total}</small></div>
+                  : <div className="sc-tile-pct">{Number(f.percent).toFixed(1)}<small>%</small></div>}
+                <div className="sc-bar wide"><i style={{ width: `${f.percent == null ? 0 : Math.min(100, f.percent)}%` }} /></div>
                 <div className="sc-tile-name" title={f.name}>{f.name}</div>
-                <div className="muted small">{f.covered} / {f.total} controls</div>
+                <div className="muted small">{f.covered} / {f.total} controls{f.catalogComplete === false ? ' · partial catalog' : ''}{f.indicative ? ` · +${f.indicative} indicative` : ''}</div>
               </div>
             ))}
           </div>
